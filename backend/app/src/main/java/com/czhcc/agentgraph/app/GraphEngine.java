@@ -1,147 +1,307 @@
 package com.czhcc.agentgraph.app;
 
 import com.czhcc.agentgraph.common.Workflow;
+import com.czhcc.agentgraph.common.Workflow.*;
 import com.alibaba.cloud.ai.graph.CompileConfig;
 import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.StateGraph;
 import com.alibaba.cloud.ai.graph.exception.GraphStateException;
+import org.springframework.beans.factory.annotation.*;
 import org.springframework.stereotype.Service;
-
 import java.time.Duration;
 import java.util.*;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import static com.alibaba.cloud.ai.graph.action.AsyncEdgeAction.edge_async;
 import static com.czhcc.agentgraph.app.WorkflowValidator.require;
+import static com.czhcc.agentgraph.app.NodeActions.*;
 
 @Service
 final class GraphEngine {
-    record Step(String id, String label, Workflow.Type type, String input, String output,
+    record Step(String id, String label, Type type, String input, String output,
                 String branch, long elapsedMs, String status, String model, List<McpTools.Call> toolCalls,
                 List<SkillSession.Load> skillLoads, String agent) {}
-    record Result(String runId, String mode, String output, List<Step> steps, long elapsedMs) {}
+    record Result(String runId, String mode, String output, List<Step> steps, long elapsedMs) {
+        boolean waiting() { return steps.getLast().status().equals("WAITING"); }
+    }
+    record Resume(List<Step> trace, String reply) {
+        static Resume forNode(List<Step> steps,String nodeId,String reply) {
+            require(!steps.isEmpty() && steps.getLast().status().equals("WAITING") &&
+                    steps.getLast().id().equals(nodeId),"等待节点已变更，请刷新");
+            require(reply!=null && !reply.isBlank() && reply.length()<=8000,"请填写回复");
+            if (steps.getLast().type()==Type.APPROVAL) require(Set.of("yes","no").contains(reply),"请通过或驳回");
+            return new Resume(steps,reply);
+        }
+    }
 
     private final AgentNode agent;
+    private final RevisionRepository revisions;
+    private final String origins;
 
-    GraphEngine(AgentNode agent) {
+    GraphEngine(AgentNode agent) { this(agent,null,""); }
+
+    @Autowired
+    GraphEngine(AgentNode agent, RevisionRepository revisions, @Value("${agent.http-origins:}") String origins) {
         this.agent = agent;
+        this.revisions = revisions;
+        this.origins = origins;
+    }
+
+    private record Definition(WorkflowValidator.Plan plan, AgentNode.Bindings bindings, Map<String,Definition> children,
+                              Workflow flow) {}
+
+    private Definition prepare(Workflow flow,AgentNode.Bindings bindings,int depth,AtomicInteger count) {
+        require(depth<=4 && count.incrementAndGet()<=32,"子工作流最多嵌套 4 层，总引用最多 31 个");
+        var plan = WorkflowValidator.check(flow);
+        var children = new HashMap<String,Definition>();
+        for (var node : flow.nodes()) {
+            require(depth==0 || (node.type()!=Type.APPROVAL && node.type()!=Type.INPUT),"等待交互的节点请放在主工作流中");
+            if (node.option("workflowId").isEmpty()) continue;
+            var row = revisions.findByWorkflowIdAndRevision(UUID.fromString(node.option("workflowId")),
+                    Integer.parseInt(node.option("revision"))).orElseThrow(() -> new IllegalArgumentException("子工作流版本不存在"));
+            children.put(node.id(),prepare(Variables.JSON.readValue(row.definition, Workflow.class), null, depth+1,count));
+        }
+        return new Definition(plan,bindings==null ? agent.bind(flow) : bindings,children,flow);
     }
 
     void validate(Workflow flow) {
-        compile(flow, new Run());
+        var execution = new Execution("",List.of(),s -> {},null);
+        validate(execution,prepare(flow,null,0,new AtomicInteger()));
+    }
+
+    private void validate(Execution execution,Definition def) {
+        new Run(execution,def,"").compile();
+        for (var child : def.children().values()) validate(execution,child);
     }
 
     Result run(Workflow flow, String input) {
-        return run(flow, input, UUID.randomUUID().toString(), List.of(), step -> {});
+        return run(flow,input,UUID.randomUUID().toString(),List.of(),step -> {});
     }
 
-    Result run(Workflow flow, String input, String id, List<AgentNode.Exchange> history, Consumer<Step> observer) {
-        return run(flow, input, id, history, null, observer);
+    Result run(Workflow flow,String input,String id,List<AgentNode.Exchange> history,Consumer<Step> observer) {
+        return run(flow,input,id,history,null,observer,null);
     }
 
-    Result run(Workflow flow, String input, String id, List<AgentNode.Exchange> history,
-               AgentNode.Bindings bindings, Consumer<Step> observer) {
-        require(input != null && !input.isBlank() && input.length() <= 8000, "输入须为 1 至 8000 个字符");
-        var run = new Run(id, history, observer);
-        run.bindings = bindings;
-        var graph = compile(flow, run);
+    Result run(Workflow flow,String input,String id,List<AgentNode.Exchange> history,
+               AgentNode.Bindings bindings,Consumer<Step> observer,Resume resume) {
+        require(input!=null && !input.isBlank() && input.length()<=8000,"输入须为 1 至 8000 个字符");
+        var execution = new Execution(id,history,observer,resume);
+        var def = prepare(flow,bindings,0,new AtomicInteger());
+        var main = new Run(execution,def,"");
         try {
-            var state = graph.invoke(Map.of("text", (Object) input)).orElseThrow();
-            if (!state.<Boolean>value("finished").orElse(false)) {
-                throw new IllegalStateException("未到达结束节点");
-            }
-            return new Result(run.id, run.bindings.mode(), state.<String>value("text").orElseThrow(),
-                    List.copyOf(run.steps), elapsed(run.started));
+            String output = main.invoke(input);
+            return new Result(id,def.bindings.mode(),output,List.copyOf(execution.steps.values()),elapsed(execution.started));
         } catch (RuntimeException ex) {
-            // Provider exceptions can include HTTP bodies or credentials. Never expose them to clients.
-            throw new ExecutionFailure(run.current, ex);
+            throw new ExecutionFailure(execution.failure == null ? "graph" : execution.failure,ex);
         }
     }
 
-    private CompiledGraph compile(Workflow flow, Run run) {
-        var plan = WorkflowValidator.check(flow);
-        if (run.bindings == null) run.bindings = agent.bind(flow);
-        var graph = new StateGraph();
-        try {
-            for (var node : flow.nodes()) {
-                // Both agent calls and persisting node transitions can block.
-                graph.addNode(node.id(), state -> CompletableFuture.supplyAsync(
-                        () -> run.apply(node, state.<String>value("text").orElseThrow()),
-                        Thread::startVirtualThread));
-            }
-            graph.addEdge(StateGraph.START, plan.start());
-            for (var node : flow.nodes()) {
-                var routes = plan.routes().get(node.id());
-                switch (node.type()) {
-                    case END -> graph.addEdge(node.id(), StateGraph.END);
-                    case CONDITION -> graph.addConditionalEdges(node.id(),
-                            edge_async(state -> state.<String>value("branch").orElseThrow()), routes);
-                    default -> graph.addEdge(node.id(), routes.get(""));
-                }
-            }
-            return graph.compile(CompileConfig.builder().recursionLimit(40).build());
-        } catch (GraphStateException ex) {
-            throw new IllegalArgumentException("Graph Core 编译失败，请检查图结构", ex);
-        }
-    }
-
-    // A single run follows one path. Neither the graph nor its trace is shared across requests.
-    private final class Run {
-        AgentNode.Bindings bindings;
+    // An immutable revision and server-owned completed steps form the checkpoint.
+    private static final class Execution {
+        final long started = System.nanoTime();
         final String id;
         final List<AgentNode.Exchange> history;
         final Consumer<Step> observer;
+        final Resume resume;
+        final Map<String,Step> steps = new LinkedHashMap<>();
+        final AtomicInteger budget = new AtomicInteger(256);
+        volatile String failure;
 
-        Run() { this("", List.of(), step -> {}); }
-
-        Run(String id, List<AgentNode.Exchange> history, Consumer<Step> observer) {
-            this.id = id;
-            this.history = history;
-            this.observer = observer;
+        Execution(String id,List<AgentNode.Exchange> history,Consumer<Step> observer,Resume resume) {
+            this.id=id;
+            this.history=history;
+            this.observer=observer;
+            this.resume=resume;
+            if (resume!=null) {
+                for (var s : resume.trace) steps.put(s.id,s);
+                budget.addAndGet(1-steps.size());
+            }
         }
 
-        final long started = System.nanoTime();
-        final List<Step> steps = new ArrayList<>();
-        volatile String current = "graph";
+        synchronized void record(Step step) {
+            steps.put(step.id,step);
+            observer.accept(step);
+        }
+        synchronized Step previous(String key) { return steps.get(key); }
+    }
 
-        Map<String, Object> apply(Workflow.Node node, String text) {
-            current = node.id();
-            var selection = bindings.byNode().get(node.id());
-            String model = selection == null ? null : selection.model().label();
-            String agentLabel = selection == null ? null : selection.agentLabel();
-            var loads = new java.util.concurrent.CopyOnWriteArrayList<SkillSession.Load>();
-            var calls = new java.util.concurrent.CopyOnWriteArrayList<McpTools.Call>();
-            String branch = "";
-            String output = text;
-            observer.accept(new Step(node.id(), node.label(), node.type(), text, "", "", 0, "RUNNING", model, List.of(), List.of(), agentLabel));
+    private final class Run {
+        final Execution exec;
+        final Definition def;
+        final String prefix;
+        final Variables vars = new Variables();
+
+        Run(Execution exec,Definition def,String prefix) {
+            this.exec=exec;
+            this.def=def;
+            this.prefix=prefix;
+        }
+
+        String invoke(String input) {
+            var state = compile().invoke(Map.of("text",(Object)input)).orElseThrow();
+            if (!state.<Boolean>value("finished").orElse(false)) throw new IllegalStateException("未到达结束节点");
+            return state.<String>value("text").orElseThrow();
+        }
+
+        CompiledGraph compile() {
+            var graph = new StateGraph();
+            try {
+                graph.addEdge(StateGraph.START,def.plan.start());
+                for (var node : def.flow.nodes()) {
+                    if (def.plan.arms().contains(node.id())) continue;
+                    graph.addNode(node.id(),state -> CompletableFuture.supplyAsync(
+                            () -> apply(node,state.<String>value("text").orElseThrow()),Thread::startVirtualThread));
+                }
+                for (var node : def.flow.nodes()) {
+                    if (def.plan.arms().contains(node.id())) continue;
+                    var routes = new LinkedHashMap<>(def.plan.routes().get(node.id()));
+                    switch (node.type()) {
+                        case END -> graph.addEdge(node.id(),StateGraph.END);
+                        case PARALLEL -> graph.addEdge(node.id(),def.plan.forks().get(node.id()).join());
+                        case INPUT, APPROVAL, CONDITION, CLASSIFY -> {
+                            if (node.type()==Type.INPUT) routes.put("next",routes.remove(""));
+                            if (node.type()==Type.INPUT || node.type()==Type.APPROVAL) routes.put("wait",StateGraph.END);
+                            graph.addConditionalEdges(node.id(),edge_async(state ->
+                                    state.<String>value("branch").orElseThrow()),routes);
+                        }
+                        default -> graph.addEdge(node.id(),routes.get(""));
+                    }
+                }
+                return graph.compile(CompileConfig.builder().recursionLimit(40).build());
+            } catch (GraphStateException ex) {
+                throw new IllegalArgumentException("Graph Core 编译失败，请检查图结构",ex);
+            }
+        }
+
+        Map<String,Object> apply(Node n, String text) {
+            Step step = execute(n,text);
+            String next = step.output();
+            if (n.type()==Type.PARALLEL) {
+                var fork = def.plan.forks().get(n.id());
+                try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+                    var left = CompletableFuture.supplyAsync(() -> arm(fork.left(),step.output()),pool);
+                    var right = CompletableFuture.supplyAsync(() -> arm(fork.right(),step.output()),pool);
+                    next = left.thenCombine(right,(a,b) -> text(List.of(a,b))).join();
+                }
+            }
+            boolean waiting = step.status().equals("WAITING");
+            return Map.of("text",next,"branch",waiting ? "wait" : n.type()==Type.INPUT ? "next" : step.branch(),
+                    "finished",waiting || n.type()==Type.END);
+        }
+
+        String arm(List<Node> nodes,String input) {
+            for (var n : nodes) input = execute(n,input).output();
+            return input;
+        }
+
+        String body(Node n,String input,int index) {
+            return new Run(exec,def.children.get(n.id()),prefix+n.id()+"/"+index+"/").invoke(input);
+        }
+
+        String repeat(Node n,String input) {
+            boolean loop=n.type()==Type.LOOP;
+            int count=limit(n,loop ? 3 : 50);
+            var values = loop ? Collections.nCopies(count,input) : items(input);
+            if (values.size()>count) throw new Variables.Problem("迭代列表超过上限");
+            var results = new ArrayList<String>();
+            String previous = input;
+            for (int i=0;i<values.size();i++) {
+                var locals = Map.of("item",values.get(i),"index",String.valueOf(i+1),"previous",previous);
+                var mapped = vars.render(n.text().isEmpty() ? (loop ? "{{previous}}" : "{{item}}") : n.text(),input,locals,false);
+                previous = def.children.containsKey(n.id()) ? body(n,mapped,i+1) : mapped;
+                Variables.limit(previous.length());
+                if (!loop) results.add(previous);
+                if (loop && !n.option("until").isEmpty() && previous.contains(vars.render(n.option("until"),input,locals,false))) break;
+            }
+            return loop ? previous : text(results);
+        }
+
+        Step execute(Node node,String text) {
+            String key = prefix+node.id();
+            Step prior = exec.previous(key);
+            if (prior!=null && prior.status.equals("SUCCEEDED")) {
+                vars.publish(node,prior);
+                return prior;
+            }
+
+            var selection = def.bindings.byNode().get(node.id());
+            String model = selection==null || selection.model()==null ? null : selection.model().label();
+            String agentLabel = selection==null ? null : selection.agentLabel();
+            var loads = new CopyOnWriteArrayList<SkillSession.Load>();
+            var calls = new CopyOnWriteArrayList<McpTools.Call>();
+            String input = text;
             long before = System.nanoTime();
             try {
+                if (exec.budget.decrementAndGet()<0) throw new Variables.Problem("节点执行次数超过 256");
+                if (!node.option("input").isEmpty()) input = vars.render(node.option("input"),text);
+                Variables.limit(input.length());
+                exec.record(new Step(key,node.label(),node.type(),input,"","",0,"RUNNING",model,List.of(),List.of(),agentLabel));
+                String value = node.text();
+                String branch = "";
+                String output = input;
+                String status = "SUCCEEDED";
                 switch (node.type()) {
-                    case CONDITION -> branch = text.contains(node.value()) ? "yes" : "no";
-                    case TEMPLATE -> output = node.value().replace("{{input}}", text);
-                    case AGENT -> output = agent.execute(selection.model().model(), selection.prompt(), text,
-                            id + "-" + node.id(), history, selection.grants(), calls, selection.skills(), loads);
-                    case START, END -> { }
+                    case CONDITION -> branch = matches(node,input,vars.render(value,input)) ? "yes" : "no";
+                    case TEMPLATE, OUTPUT -> output = vars.render(value,input);
+                    case AGENT -> output = agent.execute(selection.model().model(),node.agentId()==null ?
+                            vars.render(selection.prompt(),input) : selection.prompt(),input,exec.id+"-"+key,exec.history,
+                            selection.grants(),calls,selection.skills(),loads);
+                    case LLM -> output = agent.complete(selection.model().model(),vars.render(value,input),input);
+                    case CLASSIFY -> {
+                        output = classify(agent,selection,node,input);
+                        branch = output.equals(fields(node).getFirst()) ? "yes" : "no";
+                    }
+                    case EXTRACT -> output = extract(agent,selection,node,input);
+                    case KNOWLEDGE -> output = retrieve(node,input);
+                    case DOCUMENT -> output = document(value.isBlank() ? input : value);
+                    case LOOP, ITERATE -> output = repeat(node,input);
+                    case JOIN -> output = value.isEmpty() ? String.join(separator(node),items(input)) : vars.render(value,input);
+                    case AGGREGATE -> {
+                        String source = input;
+                        var parts = value.lines().map(line -> vars.render(line,source))
+                                .filter(s -> !s.isBlank()).toList();
+                        output = node.option("mode").equals("first") ? parts.stream().findFirst().orElse("") :
+                                String.join(separator(node),parts);
+                    }
+                    case LIST -> output = list(node,input);
+                    case MCP -> output = mcp(selection.grants().getFirst(),vars.render(value,input,Map.of(),true),calls);
+                    case HTTP -> {
+                        String payload = value.isBlank() ? ("GET".equals(node.option("method")) ? "" : input)
+                                : vars.render(value,input,Map.of(),true);
+                        output = http(node,payload,origins);
+                    }
+                    case CODE -> output = code(value,input);
+                    case INPUT, APPROVAL -> {
+                        if (prior==null) {
+                            status = "WAITING";
+                            output = vars.render(value,input);
+                        } else if (node.type()==Type.INPUT) output = exec.resume.reply;
+                        else branch = exec.resume.reply;
+                    }
+                    case SUBFLOW -> output = body(node,input,1);
+                    case START, END, PARALLEL, ASSIGN -> { }
                 }
-                if (output.length() > 16000) throw new IllegalStateException("节点输出过长");
+                Variables.limit(output.length());
+                var step = new Step(key,node.label(),node.type(),input,output,branch,elapsed(before),status,model,
+                        List.copyOf(calls),List.copyOf(loads),agentLabel);
+                vars.publish(node,step);
+                exec.record(step);
+                return step;
             } catch (RuntimeException ex) {
-                observer.accept(new Step(node.id(), node.label(), node.type(), text, "", "", elapsed(before), "FAILED", model, List.copyOf(calls), List.copyOf(loads), agentLabel));
+                if (exec.failure==null) exec.failure=key + (ex instanceof Variables.Problem ? "，"+ex.getMessage() : "");
+                exec.record(new Step(key,node.label(),node.type(),input,"","",elapsed(before),"FAILED",model,
+                        List.copyOf(calls),List.copyOf(loads),agentLabel));
                 throw ex;
             }
-            var step = new Step(node.id(), node.label(), node.type(), text, output, branch, elapsed(before), "SUCCEEDED", model, List.copyOf(calls), List.copyOf(loads), agentLabel);
-            steps.add(step);
-            observer.accept(step);
-            return Map.of("text", output, "branch", branch, "finished", node.type() == Workflow.Type.END);
         }
     }
 
-    private static long elapsed(long start) {
-        return Duration.ofNanos(System.nanoTime() - start).toMillis();
-    }
+    private static long elapsed(long start) { return Duration.ofNanos(System.nanoTime()-start).toMillis(); }
 
     static final class ExecutionFailure extends RuntimeException {
-        ExecutionFailure(String id, Throwable cause) {
-            super("执行失败，请检查节点 " + id + " 的模型配置、连接和输出长度", cause);
+        ExecutionFailure(String id,Throwable cause) {
+            super("执行失败，请检查节点 " + id + " 的输入、配置或连接",cause);
         }
     }
 }

@@ -68,8 +68,8 @@ export const setArchived = (entry: Entry) =>
 
 export type Chat = { id:string; workflowId:string; workflowName:string; revision:number; title:string;
   turnCount:number; updatedAt:string }
-export type Status = 'RUNNING'|'SUCCEEDED'|'FAILED'
-export type Message = {id:string; turnNumber:number; question:string; answer:string; status:Status;
+export type Status = 'WAITING'|'RUNNING'|'SUCCEEDED'|'FAILED'
+export type Message = {id:string; turnNumber:number; question:string; answer:string; intermediate?:string; status:Status;
   mode:string; contextSize:number; elapsedMs:number; createdAt:string}
 export type Trace = {message:Message; steps:Result['steps']}
 type Accepted = {chat:Chat; message:Message}
@@ -133,3 +133,8 @@ export const enableAgent = (agent:AgentProfile) =>
   request<AgentProfile>('agents/'+agent.id+'/enabled',{expectedVersion:agent.version,enabled:!agent.enabled})
 export const deleteAgent = (agent:AgentProfile) =>
   request<{deleted:boolean}>('agents/'+agent.id+'/delete',{expectedVersion:agent.version})
+
+export const resumeRun = (id:string,nodeId:string,reply:string) =>
+  request<Result>('runs/'+id+'/resume',{nodeId,reply})
+export const resumeChat = (id:string,turn:string,nodeId:string,reply:string) =>
+  request<Accepted>('chats/'+id+'/turns/'+turn+'/resume',{nodeId,reply})

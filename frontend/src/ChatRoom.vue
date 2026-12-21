@@ -3,7 +3,8 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowUp, Bot, ChevronLeft, ChevronRight, CircleCheck, CircleX, Clock3, FileClock,
   ListTree, LoaderCircle, LogOut, MessagesSquare, PanelLeft, Plus, Workflow as Graph, X } from '@lucide/vue'
 import * as api from './api'
-import { usesModel, accessNotice, type Workflow } from './workflow'
+import { catalog } from './nodes'
+import { externalAccess, accessNotice, type Workflow } from './workflow'
 
 const agents = defineModel<api.AgentProfile[]>('agents',{required:true})
 const props = defineProps<{skills:api.Skill[]; servers:api.McpServer[]; workflow:Workflow; base?:api.Binding; dirty:boolean}>()
@@ -31,14 +32,15 @@ const mode = ref('')
 const target = computed(() => chat.value ? [chat.value.workflowId,chat.value.revision] as const :
   current.value ? [current.value.id,current.value.revision] as const : null)
 const pinned = ref<Workflow>()
-const external = computed(() => usesModel(pinned.value ?? props.workflow, mode.value, agents.value))
+const external = computed(() => externalAccess(pinned.value ?? props.workflow, mode.value, agents.value))
 const ready = computed(() => !!mode.value && (!target.value || !!pinned.value))
 const sidebar = ref(window.innerWidth > 900)
 const inspector = ref(window.innerWidth > 1020)
 const running = computed(() => messages.value.at(-1)?.status === 'RUNNING')
 const date = (s:string) => new Date(s).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
-const types = {START:'开始',END:'结束',CONDITION:'条件分支',TEMPLATE:'文本模板',AGENT:'智能体'}
-const status = {RUNNING:'执行中',SUCCEEDED:'已完成',FAILED:'执行失败'}
+const gate=ref<api.Trace['steps'][number]>()
+const waiting=computed(()=>messages.value.at(-1)?.status==='WAITING')
+const status = {WAITING:'等待处理',RUNNING:'执行中',SUCCEEDED:'已完成',FAILED:'执行失败'}
 watch(target, async (key,prev,cleanup) => {
   if (prev && key && prev[0]===key[0] && prev[1]===key[1] && pinned.value) return
   pinned.value = undefined
@@ -89,6 +91,7 @@ function fresh() {
   stop()
   sessionStorage.removeItem(key)
   chat.value = undefined
+  gate.value=undefined
   trace.value = undefined
   messages.value = []
   earlier.value = false
@@ -102,6 +105,7 @@ async function refresh(id:string, turn:string, generation:number) {
     if (generation !== epoch) return
     const row = messages.value.find(m => m.id === turn)
     if (row) Object.assign(row,data.message)
+    if (messages.value.at(-1)?.id===turn) gate.value=data.message.status==='WAITING' ? data.steps.at(-1) : undefined
     if (!trace.value || trace.value.message.id === turn) trace.value = data
     if (data.message.status !== 'RUNNING') {
       await bottom()
@@ -158,12 +162,27 @@ async function submitMessage(text:string) {
     archived:false, updatedAt:saved.createdAt}, ...flows.value.filter(w => w.id !== saved.id)]
   return api.startChat(saved.id,saved.revision,text)
 }
+async function resume(reply:string) {
+  const last=messages.value.at(-1)
+  if(!chat.value||!last||!waiting.value||!gate.value) return
+  const result=await api.resumeChat(chat.value.id,last.id,gate.value.id,reply)
+  stop()
+  gate.value=undefined
+  input.value=''
+  trace.value=undefined
+  Object.assign(last,result.message)
+  await refresh(chat.value.id,last.id,epoch)
+}
 async function send() {
   const text = input.value.trim()
   if (running.value || !text || !ready.value) return
+  if(waiting.value) {
+    if(gate.value?.type==='INPUT') await resume(text)
+    return
+  }
   const workflow = pinned.value ?? props.workflow
   if (workflow.nodes.some(n=>n.agentId)) agents.value=await api.agents()
-  if (external.value && !window.confirm(accessNotice(workflow,props.servers,props.skills,agents.value)+'智能体节点可能将本轮输入、提示词和近期对话发送到配置的模型，确认发送？')) return
+  if (external.value && !window.confirm(accessNotice(workflow,props.servers,props.skills,agents.value)+'流程可能将输入、提示词和近期对话发送到外部服务，确认发送？')) return
   const result = await submitMessage(text)
   stop()
   chat.value = result.chat
@@ -247,7 +266,8 @@ onMounted(() => task(async () => {
             <span class="avatar"><Bot/></span>
             <div>
               <h3>工作流回复 <small>{{date(m.createdAt)}}</small></h3>
-              <div class="answer" :class="{failed:m.status==='FAILED'}">{{m.answer||'工作流执行中…'}}</div>
+              <div class="intermediate" v-if="m.intermediate&&m.intermediate!==m.answer">{{m.intermediate}}</div>
+            <div class="answer" :class="{failed:m.status==='FAILED'}">{{m.answer||'工作流执行中…'}}</div>
               <button class="inspect" :class="{active:trace?.message.id===m.id&&inspector}" @click="inspect(m)">
                 <ListTree/>第 {{m.turnNumber}} 轮 · {{status[m.status]}} · {{m.elapsedMs}} ms <ChevronRight/>
               </button>
@@ -259,13 +279,17 @@ onMounted(() => task(async () => {
         <div v-if="error" role="alert">{{error}}
           <button v-if="chat" @click="task(()=>open(chat!.id,true))">刷新对话</button>
         </div>
-        <form @submit.prevent="task(send)">
+        <div class="decisions" v-if="waiting&&gate?.type==='APPROVAL'">
+          <button class="primary" :disabled="pending" @click="task(()=>resume('yes'))">通过</button>
+          <button class="outline" :disabled="pending" @click="task(()=>resume('no'))">驳回</button>
+        </div>
+        <form v-else @submit.prevent="task(send)">
           <textarea ref="composer" aria-label="对话消息" rows="2" maxlength="8000" v-model="input" :disabled="pending"
             placeholder="输入消息，Enter 发送，Shift + Enter 换行" @keydown.enter="keydown"/>
           <div class="bar">
-            <small>{{!ready?'正在读取流程…':external?'OpenAI 兼容模型':'本地运行 · 演示模式'}}</small>
+            <small>{{!ready?'正在读取流程…':waiting?'等待补充信息':external?'可能访问外部服务':'本地运行 · 演示模式'}}</small>
             <button type="submit" class="primary" :disabled="pending||running||!input.trim()||!ready">
-              {{running?'执行中':needsSave?'保存并发送':'发送'}}<ArrowUp/>
+              {{running?'执行中':waiting?'继续执行':needsSave?'保存并发送':'发送'}}<ArrowUp/>
             </button>
           </div>
         </form>
@@ -284,14 +308,14 @@ onMounted(() => task(async () => {
             <b>{{step.label}}</b><small>{{step.status==='RUNNING'?'执行中':step.elapsedMs+' ms'}}</small>
           </summary>
           <div class="info">
-            <p>{{types[step.type]}} · {{step.id}} · {{status[step.status]}}</p>
+            <p>{{catalog[step.type].title}} · {{step.id}} · {{status[step.status]}}</p>
             <p v-if="step.agent">智能体 · {{step.agent}}</p>
             <p v-if="step.model">模型 · {{step.model}}</p>
             <p v-for="(load,i) in step.skillLoads" :key="'skill-'+i">Skill · {{load.name}} v{{load.version+1}} / {{load.path}} · {{load.status==='SUCCEEDED'?'已加载':'失败'}}</p>
             <p v-for="(call,i) in step.toolCalls" :key="i" :class="{failed:call.status==='FAILED'}">
               MCP · {{call.server}} / {{call.tool}} · {{call.status==='SUCCEEDED'?'成功':'失败'}} · {{call.elapsedMs}} ms
             </p>
-            <h4 v-if="step.branch">分支 · {{step.branch==='yes'?'是':'否'}} ({{step.branch}})</h4>
+            <h4 v-if="step.branch">分支 · {{step.type==='APPROVAL'?(step.branch==='yes'?'通过':'驳回'):step.branch==='yes'?'是':'否'}} ({{step.branch}})</h4>
             <h4>输入</h4><pre>{{step.input}}</pre>
             <template v-if="step.status==='SUCCEEDED'"><h4>输出</h4><pre>{{step.output}}</pre></template>
           </div>
@@ -304,6 +328,9 @@ onMounted(() => task(async () => {
 </template>
 
 <style scoped>
+.intermediate { white-space:pre-wrap; overflow-wrap:anywhere; padding:10px; margin-top:8px; background:#f3f7fa; border-radius:8px }
+.decisions { justify-content:center; padding:12px }
+
 .room { grid-row:1/-1; display:flex; min-height:0; height:100dvh; background:white; overflow:hidden; border:0 }
 .sessions,.center { display:flex; flex-direction:column; min-width:0 }
 .sessions { width:242px; flex:none; background:#f5f8fa; border-right:1px solid var(--line); padding:0 14px }

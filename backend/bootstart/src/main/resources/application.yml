@@ -31,6 +31,7 @@ server:
       timeout: 8h
 
 agent:
+  http-origins: "${AGENT_GRAPH_HTTP_ORIGINS:}"
   admin-password: "${AGENT_ADMIN_PASSWORD:123456}"
   model-master-key: "${AGENT_GRAPH_MODEL_MASTER_KEY:}"
   model-key-file: "${AGENT_GRAPH_MODEL_KEY_FILE:${user.home}/.agent-graph/models.key}"

@@ -106,6 +106,12 @@ class GraphEngineTest {
             String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
             var local = new GraphEngine(new AgentNode("openai", url, "local-test-only", "local"));
             assertEquals("已核对", local.run(example(), "设备停机").output());
+            var simple = example();
+            var llm = simple.nodes().stream().map(n -> n.type()!=Type.AGENT ? n :
+                    new Node(n.id(),Type.LLM,n.label(),n.value(),n.x(),n.y(),null,null,null,null,
+                            Map.of("input","当前工单 {{start.output}}"))).toList();
+            assertEquals("已核对",local.run(new Workflow(1,"单次调用",llm,simple.edges()),"设备停机").output());
+            assertTrue(received.get().contains("当前工单 设备停机"));
             assertEquals("/v1/chat/completions", path.get());
             assertTrue(received.get().contains("设备运维助手"));
             assertTrue(received.get().contains("设备停机"));

@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { Background, Handle, Position, VueFlow, setupVueFlow, type Connection, type Edge } from '@xyflow/vue'
-import { BookOpen, Plug, Cpu, LogOut, MessagesSquare, Bot, Check, FolderOpen, Save, History, CircleCheck, CircleStop, Download, FileText, GitBranch, GripVertical,
+import { BookOpen, Plug, Cpu, LogOut, MessagesSquare, Bot, Check, FolderOpen, Save, History, CircleCheck, Download, GripVertical,
   LayoutGrid, ListChecks, Maximize, Minus, Pencil, Play, Plus, RotateCcw, SlidersHorizontal,
   SquareTerminal, Trash2, Upload, Workflow as GraphLogo, Zap } from '@lucide/vue'
-import { connection, kinds, readFlow, writeFlow, usesModel, accessNotice, type ToolRef, type Card, type Kind, type Result } from './workflow'
+import { catalog, groups, ports } from './nodes'
+import VariableField from './VariableField.vue'
+import NodeSettings from './NodeSettings.vue'
+import { connection, kinds, externalAccess, upstream, branching, type Options, readFlow, writeFlow, usesModel, accessNotice, type ToolRef, type Card, type Kind, type Result } from './workflow'
 import { migrateAdmin } from './admin'
 import * as api from './api'
 import AgentPanel from './AgentPanel.vue'
@@ -16,6 +19,7 @@ import ModelPanel from './ModelPanel.vue'
 import ChatRoom from './ChatRoom.vue'
 import VersionPanel from './VersionPanel.vue'
 import sample from './example.json'
+import approval from './approval.json'
 
 defineEmits<{ logout: [] }>()
 const chat = ref(!!sessionStorage.getItem('agent-graph.chat'))
@@ -24,13 +28,9 @@ function backToEditor() {
   chat.value = false
   nextTick(() => fitView(fitOptions))
 }
-const catalog = {
-  START: { title: '开始', icon: Play, desc: '接收工作流输入', initial: '' },
-  AGENT: { title: '智能体', icon: Bot, desc: 'AgentScope ReAct', initial: '请概括用户输入。' },
-  CONDITION: { title: '条件分支', icon: GitBranch, desc: '按关键词选择路径', initial: '停机' },
-  TEMPLATE: { title: '文本模板', icon: FileText, desc: '组合输入与固定文本', initial: '{{input}}' },
-  END: { title: '结束', icon: CircleStop, desc: '返回最终结果', initial: '' },
-}
+const search = ref('')
+const matches = computed(()=>groups.map(g=>({...g,items:g.items.filter(k=>
+  (g.title+catalog[k].title+catalog[k].desc+k).toLowerCase().includes(search.value.trim().toLowerCase()))})).filter(g=>g.items.length))
 const storageKey = 'agent-graph.draft.v1'
 const example = JSON.stringify(sample)
 const message = ref('')
@@ -110,7 +110,7 @@ function skillLabel(id:string) {
   return skill ? skill.name+(skill.enabled?'':' · 已停用') : 'Skill 缺失'
 }
 const nodeModel = editable('modelId')
-function setAccess(change:{mcpTools?:ToolRef[];skillIds?:string[]}) {
+function setAccess(change:{config?:Options;mcpTools?:ToolRef[];skillIds?:string[]}) {
   nodes.value = nodes.value.map(n => n.id === focusId.value ? {...n,data:{...n.data,...change}} : n)
 }
 const nodeLabel = editable('label')
@@ -125,10 +125,28 @@ const canvas = ref<HTMLElement>()
 const { fitView, zoomIn, zoomOut, screenToFlowPosition } = setupVueFlow<Card, Edge>()
 const fitOptions = { padding: 0.14, maxZoom: 1.15 }
 const flow = computed(() => writeFlow(name.value, nodes.value, edges.value))
+const sources=computed(()=>upstream(flow.value,focusId.value))
+const mapping=computed({
+  get:()=>active.value?.data.config?.input ?? '',
+  set:(input:string)=>setAccess({config:{...active.value?.data.config,input}}),
+})
+const waiting=computed(()=>result.value?.steps.find(s=>s.status==='WAITING'))
+const reply=ref('')
+async function continueRun(answer:string) {
+  if (!waiting.value || !result.value || busy.value) return
+  busy.value=true
+  const key=editKey.value
+  try {
+    const response=await api.resumeRun(result.value.runId,waiting.value.id,answer)
+    if(key===editKey.value) result.value=response
+    reply.value=''
+  } catch(e) {notice((e as Error).message,true)}
+  finally {busy.value=false}
+}
 const json = computed(() => JSON.stringify(flow.value))
-const executed = computed(() => result.value?.steps.map(step => step.id) ?? [])
+const executed = computed(() => result.value?.steps.filter(step=>step.status==='SUCCEEDED').map(step => step.id) ?? [])
 const saved = ref(true)
-const editKey = computed(() => JSON.stringify([flow.value.nodes.map(n => [n.id,n.label,n.value,n.type,n.agentId,n.modelId,n.mcpTools,n.skillIds]),
+const editKey = computed(() => JSON.stringify([flow.value.nodes.map(n => [n.id,n.label,n.value,n.type,n.agentId,n.modelId,n.mcpTools,n.skillIds,n.config]),
   flow.value.edges, input.value]))
 watch(editKey, () => { result.value = undefined; message.value = '' })
 const dirty = computed(() => base.value ? json.value !== base.value.baseline : json.value !== example)
@@ -169,7 +187,7 @@ function insert(kind: Kind, event?: DragEvent) {
     while (nodes.value.some(n => Math.abs(n.position.x-x)<238 && Math.abs(n.position.y-y)<96)) y += 100
   }
   nodes.value = [...nodes.value, { id, type: 'card', position: {x, y},
-    data: { kind, label: catalog[kind].title, value: catalog[kind].initial } }]
+    data: { kind, label: catalog[kind].title, value: catalog[kind].initial, config:{...catalog[kind].config} } }]
   select(id)
   if (!event) nextTick(() => fitView(fitOptions))
 }
@@ -251,7 +269,7 @@ async function submit(run: boolean) {
       const info = await api.runtime()
       mode.value = info.mode
       if (flow.value.nodes.some(n=>n.agentId)) agents.value=await api.agents()
-      if (usesModel(flow.value,mode.value,agents.value) && !window.confirm(accessNotice(flow.value,servers.value,skills.value,agents.value)+'工作流可能将节点输入和提示词发送至服务端配置的模型，确认运行？')) return
+      if (externalAccess(flow.value,mode.value,agents.value) && !window.confirm(accessNotice(flow.value,servers.value,skills.value,agents.value)+'此流程可能调用外部服务并发送节点数据，确认运行？')) return
       const response = await api.execute(flow.value, input.value)
       if (key === editKey.value) result.value = response
       else notice('画布已变更，请重新运行')
@@ -309,14 +327,19 @@ async function submit(run: boolean) {
   <main>
     <aside class="library">
       <h2><LayoutGrid/>节点库<button class="new" title="新建工作流" @click="createWorkflow" :disabled="busy"><Plus/>新建</button></h2>
-      <p>拖到画布或点击添加</p>
-      <button v-for="kind in kinds" :key="kind" :class="['item',kind]" :draggable="available(kind)"
+      <input v-model="search" type="search" class="node-search" aria-label="搜索节点" placeholder="搜索节点或功能"/>
+      <button class="sample-link" @click="replace(JSON.stringify(approval))" :disabled="busy"><GraphLogo/>工单审核示例</button>
+      <p v-if="!matches.length">没有匹配的节点</p>
+      <section v-for="group in matches" :key="group.title" class="node-group">
+      <h3>{{group.title}}<small>{{group.items.length}}</small></h3>
+      <button v-for="kind in group.items" :key="kind" :class="['item',kind]" :draggable="available(kind)"
         :disabled="!available(kind) || busy" @dragstart="$event.dataTransfer?.setData('text/plain',kind)"
         @click="insert(kind)">
         <span class="icon"><component :is="catalog[kind].icon"/></span>
         <span>{{catalog[kind].title}}<small>{{catalog[kind].desc}}</small></span>
         <GripVertical v-if="available(kind)" class="grip"/><Check v-else class="grip"/>
       </button>
+      </section>
       <div class="help">
         <h3>连线操作</h3>
         <p>从底部端口拖到目标节点顶部。重新连线会替换原路径。</p>
@@ -339,10 +362,10 @@ async function submit(run: boolean) {
               <CircleCheck v-if="executed.includes(id)" class="completed"/>
               <span v-else class="kind">{{catalog[data.kind].title}}</span>
             </div>
-            <div class="summary">{{ data.kind==='CONDITION' ? '包含「'+data.value+'」' :
-              data.kind==='TEMPLATE' ? data.value : data.kind==='AGENT' ? (data.agentId ? agentLabel(data.agentId) : modelLabel(data.modelId)) : catalog[data.kind].desc }}</div>
-            <template v-if="data.kind==='CONDITION'">
-              <div class="branches"><span>是</span><span>否</span></div>
+            <div class="summary">{{ data.kind==='CONDITION' ? '条件 · '+data.value :
+              data.kind==='TEMPLATE' ? data.value : ['AGENT','LLM'].includes(data.kind) ? (data.agentId ? agentLabel(data.agentId) : modelLabel(data.modelId)) : catalog[data.kind].desc }}</div>
+            <template v-if="branching.includes(data.kind)">
+              <div class="branches"><span v-for="(label,i) in ports(data.kind,data.value)" :key="i">{{label}}</span></div>
               <Handle id="yes" type="source" :position="Position.Bottom" style="left:25%"/>
               <Handle id="no" type="source" :position="Position.Bottom" style="left:75%"/>
             </template>
@@ -368,16 +391,7 @@ async function submit(run: boolean) {
         <div class="identity"><span class="icon"><component :is="catalog[active.data.kind].icon"/></span>
           <h2>{{catalog[active.data.kind].title}}</h2><code>{{active.id}}</code></div>
         <label>节点名称<input v-model="nodeLabel" maxlength="48"/></label>
-        <template v-if="active.data.kind==='CONDITION'">
-          <label>匹配关键词<input v-model="nodeValue" maxlength="4000"/></label>
-          <p>检查上游文本是否包含该关键词，区分大小写。</p>
-          <h3>分支去向</h3>
-          <div v-for="b in ['yes','no']" :key="b" class="route">
-            <b>{{b==='yes'?'是':'否'}}</b>
-            {{ nodes.find(n=>n.id===edges.find(e=>e.source===active?.id && e.sourceHandle===b)?.target)?.data.label || '未连接' }}
-          </div>
-        </template>
-        <template v-else-if="active.data.kind==='AGENT'">
+        <template v-if="active.data.kind==='AGENT'">
           <div class="model-heading">
             <label for="node-agent">使用智能体</label>
             <button @click="agentPanel={}" :disabled="busy"><Bot/>管理智能体</button>
@@ -419,7 +433,7 @@ async function submit(run: boolean) {
             <p v-if="nodeModel && !lookup(nodeModel)?.enabled" class="model-error">请重新选择可用模型，或在模型管理中启用该配置。</p>
             <p v-else-if="!nodeModel && mode==='demo'">演示模型仅回显上游文本，不加载 Skill 或调用工具。</p>
             <p v-else>此节点使用 OpenAI 兼容接口。</p>
-            <label>系统提示词<textarea v-model="nodeValue" rows="5" maxlength="4000"/></label>
+            <VariableField title="系统提示词" v-model="nodeValue" :sources="sources" :rows="5"/>
             <SkillPicker :key="'skills-'+active.id" :skills="skills" :selected="active.data.skillIds ?? []" :disabled="busy"
               @change="setAccess({skillIds:$event})" @manage="skillPanel=true"/>
             <ToolPicker :key="active.id" :servers="servers" :selected="active.data.mcpTools ?? []" :disabled="busy"
@@ -427,21 +441,38 @@ async function submit(run: boolean) {
             <button class="outline save-agent" :disabled="busy" @click="saveAsAgent"><Save/>另存为智能体</button>
           </template>
         </template>
-        <template v-else-if="active.data.kind==='TEMPLATE'">
-          <label>文本模板<textarea v-model="nodeValue" rows="6" maxlength="4000"/></label>
-          <p v-pre>使用 {{input}} 插入上游文本。</p>
+        <NodeSettings v-else :key="active.id+'-'+active.data.kind" :data="active.data" :sources="sources"
+          :servers="servers" :models="models" :mode="mode" v-model:value="nodeValue" v-model:model="nodeModel"
+          @manage="manage" @configure="setAccess({config:$event})" @tools="setAccess({mcpTools:$event})"/>
+        <VariableField v-if="active.data.kind!=='START'" :key="'map-'+active.id" :sources="sources"
+          :title="active.data.kind==='END'?'最终输出':'节点输入'" v-model="mapping" placeholder="默认使用上一节点输出"/>
+        <p v-if="active.data.kind==='START'">接收本轮原始输入。可在后续节点的变量菜单中引用。</p>
+        <template v-if="branching.includes(active.data.kind)">
+          <h3>分支去向</h3>
+          <div v-for="(b,i) in ['yes','no']" :key="b" class="route">
+            <b>{{ ports(active.data.kind,nodeValue)[i] }}</b>
+            {{ nodes.find(n=>n.id===edges.find(e=>e.source===active?.id && e.sourceHandle===b)?.target)?.data.label || '未连接' }}
+          </div>
         </template>
-        <p v-else>{{ catalog[active.data.kind].desc }}。在「试运行」中查看输入和输出。</p>
         <button class="danger" @click="removeNode" :disabled="busy"><Trash2/>删除节点</button>
       </section>
       <div v-else-if="panel==='settings'" class="form"><p>选择画布上的节点，修改名称与参数。</p></div>
       <section v-else class="form test">
         <label>运行输入<textarea v-model="input" rows="4" maxlength="8000" :disabled="busy"/></label>
         <button class="primary" @click="submit(true)" :disabled="busy"><Zap/>{{busy?'执行中…':'运行工作流'}}</button>
-        <p v-if="mode==='demo' && !usesModel(flow,mode,agents)">本地演示模型只回显输入，不访问外部服务。</p>
+        <p v-if="mode==='demo' && !externalAccess(flow,mode,agents)">本地演示模型只回显输入，不访问外部服务。</p>
         <template v-if="result">
-          <h3>输出结果</h3>
+          <h3>{{waiting?'等待处理':'输出结果'}}</h3>
           <div class="output">{{result.output}}</div>
+          <p v-if="waiting">试运行暂停最多 15 分钟，长期等待请使用「对话」。</p>
+          <div v-if="waiting?.type==='APPROVAL'" class="decisions">
+            <button class="primary" @click="continueRun('yes')" :disabled="busy">通过</button>
+            <button class="outline" @click="continueRun('no')" :disabled="busy">驳回</button>
+          </div>
+          <div v-else-if="waiting">
+            <label>补充内容<textarea v-model="reply" maxlength="8000"/></label>
+            <button class="primary" @click="continueRun(reply)" :disabled="busy||!reply.trim()">继续执行</button>
+          </div>
           <h3><ListChecks/>执行轨迹 <small>{{result.elapsedMs}} ms</small></h3>
           <details v-for="step in result.steps" :key="step.id">
             <summary><span>{{step.label}} {{step.branch==='yes'?'· 是':step.branch==='no'?'· 否':''}}</span>
@@ -450,14 +481,16 @@ async function submit(run: boolean) {
             <p v-if="step.model">模型 · {{step.model}}</p>
             <p v-for="(load,i) in step.skillLoads" :key="'skill-'+i">Skill · {{load.name}} v{{load.version+1}} / {{load.path}} · {{load.status==='SUCCEEDED'?'已加载':'失败'}}</p>
             <p v-for="(call,i) in step.toolCalls" :key="i">MCP · {{call.server}} / {{call.tool}} · {{call.status==='SUCCEEDED'?'成功':'失败'}} · {{call.elapsedMs}} ms</p>
-            <p>{{step.output}}</p>
+            <p>{{catalog[step.type].title}} · {{step.id}} · {{step.status}}</p>
+            <b>输入</b><p>{{step.input}}</p>
+            <b>输出</b><p>{{step.output}}</p>
           </details>
           <p class="runid">{{result.runId}}</p>
         </template>
       </section>
     </aside>
   </main>
-  <footer><span :class="{online:mode}"></span>{{!mode?'后端未连接':usesModel(flow,mode)?'OpenAI 兼容模型':'本地运行'}}
+  <footer><span :class="{online:mode}"></span>{{!mode?'后端未连接':usesModel(flow,mode,agents)?'OpenAI 兼容模型':externalAccess(flow,mode,agents)?'含外部调用或子流程':'本地运行'}}
     <i></i>{{nodes.length}} 个节点 · {{edges.length}} 条连线
     <span class="engine">SAA Graph Core &nbsp; / &nbsp; AgentScope 2</span></footer>
   </template>

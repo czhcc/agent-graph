@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "name": "工单并行研判与审核",
+  "nodes": [
+    {"id":"start","type":"START","label":"接收工单","value":"","x":150,"y":0},
+    {"id":"ticket","type":"ASSIGN","label":"保存原始工单","value":"ticket","x":150,"y":132},
+    {"id":"fork","type":"PARALLEL","label":"并行准备","value":"","x":150,"y":264},
+    {"id":"review","type":"AGENT","label":"故障研判","value":"请提出一条处理建议，标出需要复核的内容。","x":0,"y":428},
+    {"id":"record","type":"TEMPLATE","label":"生成摘要","value":"工单 · {{vars.ticket}}","x":300,"y":428},
+    {"id":"merge","type":"JOIN","label":"合并研判结果","value":"{{record.output}}\n研判 · {{review.output}}","x":150,"y":560},
+    {"id":"report","type":"OUTPUT","label":"展示研判结果","value":"{{input}}","x":150,"y":692},
+    {"id":"decision","type":"APPROVAL","label":"确认是否派单","value":"是否同意为此工单安排跟进？","x":150,"y":824},
+    {"id":"owner","type":"INPUT","label":"指定负责人","value":"请输入跟进人姓名","x":0,"y":988},
+    {"id":"declined","type":"TEMPLATE","label":"退回工单","value":"已驳回","x":300,"y":988},
+    {"id":"end","type":"END","label":"返回结果","value":"","config":{"input":"工单 · {{vars.ticket}}\n处理结果 · {{owner.output?}}{{declined.output?}}"},"x":150,"y":1120}
+  ],
+  "edges": [
+    {"source":"start","target":"ticket"},
+    {"source":"ticket","target":"fork"},
+    {"source":"fork","target":"review","branch":"yes"},
+    {"source":"fork","target":"record","branch":"no"},
+    {"source":"review","target":"merge"},
+    {"source":"record","target":"merge"},
+    {"source":"merge","target":"report"},
+    {"source":"report","target":"decision"},
+    {"source":"decision","target":"owner","branch":"yes"},
+    {"source":"decision","target":"declined","branch":"no"},
+    {"source":"owner","target":"end"},
+    {"source":"declined","target":"end"}
+  ]
+}

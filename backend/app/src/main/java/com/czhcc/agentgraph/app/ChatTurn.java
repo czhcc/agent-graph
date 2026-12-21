@@ -14,6 +14,8 @@ class ChatTurn {
     @Column(columnDefinition = "text") String answer;
     @Column(length = 24) String mode;
     @Column(length = 16) String status;
+    @Column(columnDefinition = "text") String intermediate;
+    @Column(length = 48) String waitingNode;
     int contextSize;
     @Column(columnDefinition = "text") String trace;
     long elapsedMs;

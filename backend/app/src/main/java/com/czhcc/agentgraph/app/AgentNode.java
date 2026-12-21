@@ -63,7 +63,12 @@ final class AgentNode {
         var agentsById = new HashMap<UUID, AgentCatalog.View>();
         String effective = mode;
         for (var node : flow.nodes()) {
-            if (node.type() != Workflow.Type.AGENT) continue;
+            if (!Set.of(Workflow.Type.AGENT, Workflow.Type.LLM, Workflow.Type.CLASSIFY,
+                    Workflow.Type.EXTRACT, Workflow.Type.MCP).contains(node.type())) continue;
+            if (node.type() == Workflow.Type.MCP) {
+                byNode.put(node.id(), new Selection(null, "", null, mcp.grants(node.mcpTools()), List.of()));
+                continue;
+            }
             try {
                 var profile = node.agentId() == null ? null : agentsById.computeIfAbsent(node.agentId(), agents::resolve);
                 var modelId = profile == null ? node.modelId() : profile.modelId();
@@ -82,6 +87,19 @@ final class AgentNode {
             }
         }
         return new Bindings(Map.copyOf(byNode), effective);
+    }
+
+    // One inference, no ReAct loop, tools or implicit chat history.
+    String complete(Model selected, String prompt, String input) {
+        var messages = List.of(Msg.builderForRole(MsgRole.SYSTEM).name("system").textContent(prompt).build(),
+                Msg.builderForRole(MsgRole.USER).name("user").textContent(input).build());
+        var response = selected.stream(messages, List.of(), GenerateOptions.builder().build())
+                .blockLast(Duration.ofSeconds(45));
+        if (response == null || response.getContent() == null) throw new IllegalStateException();
+        var answer = new StringBuilder();
+        for (var block : response.getContent()) if (block instanceof TextBlock text) answer.append(text.getText());
+        if (answer.toString().isBlank()) throw new IllegalStateException();
+        return answer.toString();
     }
 
     String mode() { return mode; }

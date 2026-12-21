@@ -22,15 +22,15 @@ class ChatStore {
         Summary(Chat c) { this(c.id, c.workflowId, c.revision, c.workflowName, c.title, c.turnCount, c.updatedAt); }
     }
 
-    record Message(UUID id, int turnNumber, String question, String answer, String status,
+    record Message(UUID id, int turnNumber, String question, String answer, String intermediate, String status,
                    String mode, int contextSize, long elapsedMs, Instant createdAt) {
         Message(ChatTurn t) {
-            this(t.id, t.turnNumber, t.question, t.answer, t.status, t.mode, t.contextSize, t.elapsedMs, t.createdAt);
+            this(t.id, t.turnNumber, t.question, t.answer, t.intermediate, t.waitingNode==null ? t.status : "WAITING", t.mode, t.contextSize, t.elapsedMs, t.createdAt);
         }
     }
     record History(Summary chat, List<Message> messages, boolean hasEarlier) {}
     record Detail(Message message, List<GraphEngine.Step> steps) {}
-    record Job(Summary chat, Message message, Workflow workflow, List<AgentNode.Exchange> context, AgentNode.Bindings bindings) {}
+    record Job(Summary chat, Message message, Workflow workflow, List<AgentNode.Exchange> context, AgentNode.Bindings bindings, GraphEngine.Resume resume) {}
 
     private final EntityManager em;
     private final WorkflowCatalog catalog;
@@ -58,7 +58,7 @@ class ChatStore {
         int last = before == null ? chat.turnCount : Math.min(chat.turnCount, before - 1);
         require(last > 0, "无效的消息序号");
         var messages = em.createQuery("""
-                select id, turnNumber, question, answer, status, mode, contextSize, elapsedMs, createdAt
+                select id, turnNumber, question, answer, intermediate, case when waitingNode is null then status else 'WAITING' end, mode, contextSize, elapsedMs, createdAt
                 from ChatTurn where chatId=:id and turnNumber between :first and :last order by turnNumber
                 """, Message.class).setParameter("id", id).setParameter("first", Math.max(1, last - 29))
                 .setParameter("last", last).getResultList();
@@ -91,6 +91,25 @@ class ChatStore {
         if (chat.turnCount != expectedTurn || expireStalled(chat)) {
             throw new WorkflowCatalog.Problem(CONFLICT, "对话已更新或仍在运行，请重新打开后再发送");
         }
+        return begin(chat, catalog.read(chat.workflowId, chat.revision).workflow(), input, context(id));
+    }
+
+    public Job resume(String owner, UUID id, UUID turnId, String nodeId, String reply) {
+        var chat = owned(owner,id,true);
+        var turn = em.find(ChatTurn.class,turnId,LockModeType.PESSIMISTIC_WRITE);
+        if (turn==null || !turn.chatId.equals(id) || turn.turnNumber!=chat.turnCount ||
+                turn.waitingNode==null || !turn.waitingNode.equals(nodeId)) {
+            throw new WorkflowCatalog.Problem(CONFLICT,"该节点已处理或不在等待状态，请刷新对话");
+        }
+        var resume = GraphEngine.Resume.forNode(steps(turn),nodeId,reply);
+        var workflow = catalog.read(chat.workflowId,chat.revision).workflow();
+        turn.waitingNode=null;
+        turn.answer="";
+        chat.updatedAt=turn.updatedAt=Instant.now();
+        return new Job(new Summary(chat),new Message(turn),workflow,context(id),agent.bind(workflow),resume);
+    }
+
+    private List<AgentNode.Exchange> context(UUID id) {
         // Retrieve only successful pairs. Failed replies are diagnostic text, never model context.
         var recent = em.createQuery("""
                 select question, answer from ChatTurn where chatId=:id and status='SUCCEEDED'
@@ -103,14 +122,14 @@ class ChatStore {
             if (remaining < 0) break;
             context.addFirst(pair);
         }
-        return begin(chat, catalog.read(chat.workflowId, chat.revision).workflow(), input, context);
+        return context;
     }
 
     private Job begin(Chat chat, Workflow workflow, String input, List<AgentNode.Exchange> history) {
         var bindings = agent.bind(workflow);
         var turn = new ChatTurn(chat, input, bindings.mode(), history.size());
         em.persist(turn);
-        return new Job(new Summary(chat), new Message(turn), workflow, history, bindings);
+        return new Job(new Summary(chat), new Message(turn), workflow, history, bindings, null);
     }
 
     private static void checkInput(String input) {
@@ -141,7 +160,7 @@ class ChatStore {
     }
 
     private boolean stalled(ChatTurn turn) {
-        return turn.status.equals("RUNNING") && turn.updatedAt.isBefore(Instant.now().minusSeconds(120));
+        return turn.waitingNode==null && turn.status.equals("RUNNING") && turn.updatedAt.isBefore(Instant.now().minusSeconds(120));
     }
 
     private List<GraphEngine.Step> steps(ChatTurn turn) {
@@ -151,17 +170,25 @@ class ChatStore {
     // A short transaction per transition keeps DB locks and connections out of model calls.
     public void progress(UUID id, List<GraphEngine.Step> trace, String answer, String status) {
         var turn = em.find(ChatTurn.class, id, LockModeType.PESSIMISTIC_WRITE);
-        if (!turn.status.equals("RUNNING")) throw new IllegalStateException("本轮对话已结束");
+        if (turn.waitingNode!=null || !turn.status.equals("RUNNING")) throw new IllegalStateException("本轮对话已结束");
         finish(turn, trace, answer, status);
     }
 
     private void finish(ChatTurn turn, List<GraphEngine.Step> trace, String answer, String status) {
-        if (status.equals("FAILED") && !trace.isEmpty() && trace.getLast().status().equals("RUNNING")) {
-            var last = trace.getLast();
-            trace.set(trace.size() - 1, new GraphEngine.Step(last.id(), last.label(), last.type(), last.input(),
-                    "", "", Duration.between(turn.updatedAt, Instant.now()).toMillis(), "FAILED", last.model(), last.toolCalls(), last.skillLoads(), last.agent()));
+        if (status.equals("FAILED")) {
+            trace = trace.stream().map(last -> !last.status().equals("RUNNING") ? last :
+                    new GraphEngine.Step(last.id(),last.label(),last.type(),last.input(),"","",
+                            Duration.between(turn.updatedAt,Instant.now()).toMillis(),"FAILED",last.model(),
+                            last.toolCalls(),last.skillLoads(),last.agent())).toList();
+        }
+        if (status.equals("WAITING")) {
+            turn.waitingNode = trace.getLast().id();
+            status = "RUNNING";
         }
         turn.trace = mapper.writeValueAsString(trace);
+        turn.intermediate = trace.stream()
+                .filter(s -> s.type()==Workflow.Type.OUTPUT && s.status().equals("SUCCEEDED"))
+                .map(GraphEngine.Step::output).collect(java.util.stream.Collectors.joining("\n"));
         turn.answer = answer;
         turn.status = status;
         turn.updatedAt = Instant.now();

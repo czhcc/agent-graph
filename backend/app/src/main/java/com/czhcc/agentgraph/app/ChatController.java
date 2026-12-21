@@ -7,6 +7,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.security.Principal;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.UUID;
 
 @RestController
@@ -53,6 +54,14 @@ class ChatController {
         return submit(store.append(user.getName(), id, send.expectedTurn(), send.input()));
     }
 
+    record Reply(String nodeId, String reply) {}
+
+    @PostMapping("/{id}/turns/{turnId}/resume")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    Accepted resume(Principal user, @PathVariable UUID id, @PathVariable UUID turnId, @RequestBody Reply reply) {
+        return submit(store.resume(user.getName(),id,turnId,reply.nodeId(),reply.reply()));
+    }
+
     private Accepted submit(ChatStore.Job job) {
         // The message has committed before the worker starts, so polling and refresh are safe.
         executor.execute(() -> execute(job));
@@ -60,19 +69,19 @@ class ChatController {
     }
 
     private void execute(ChatStore.Job job) {
-        var trace = new ArrayList<GraphEngine.Step>();
+        var trace = new LinkedHashMap<String,GraphEngine.Step>();
+        if (job.resume()!=null) for (var s : job.resume().trace()) trace.put(s.id(),s);
         var id = job.message().id();
         try {
             var result = engine.run(job.workflow(), job.message().question(), id.toString(), job.context(), job.bindings(), step -> {
-                if (step.status().equals("RUNNING")) trace.add(step);
-                else trace.set(trace.size() - 1, step);
-                store.progress(id, trace, "", "RUNNING");
-            });
-            store.progress(id, trace, result.output(), "SUCCEEDED");
+                trace.put(step.id(),step);
+                store.progress(id,new ArrayList<>(trace.values()),"","RUNNING");
+            },job.resume());
+            store.progress(id,result.steps(),result.output(),result.waiting() ? "WAITING" : "SUCCEEDED");
         } catch (GraphEngine.ExecutionFailure error) {
-            store.progress(id, trace, error.getMessage(), "FAILED");
+            store.progress(id, new ArrayList<>(trace.values()), error.getMessage(), "FAILED");
         } catch (RuntimeException error) {
-            store.progress(id, trace, "执行失败，请检查工作流配置。", "FAILED");
+            store.progress(id, new ArrayList<>(trace.values()), "执行失败，请检查工作流配置。", "FAILED");
         }
     }
 }

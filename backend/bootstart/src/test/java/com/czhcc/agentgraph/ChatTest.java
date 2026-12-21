@@ -75,6 +75,46 @@ class ChatTest {
         assertEquals(success, finished(path, first));
     }
 
+    @Test
+    void pinsSubflowRevisionsAndConsumesOnlyOneReplyPerGate() throws Exception {
+        csrf = TestLogin.login(client,port);
+        var child = """
+                {"version":1,"name":"子流程","nodes":[
+                 {"id":"s","type":"START","label":"开始","x":1,"y":0},
+                 {"id":"t","type":"TEMPLATE","label":"标注","value":"V1 {{input}}","x":1,"y":100},
+                 {"id":"e","type":"END","label":"结束","x":1,"y":200}],
+                 "edges":[{"source":"s","target":"t"},{"source":"t","target":"e"}]}
+                """;
+        var id = api("workflows",Map.of("workflow",json.readTree(child)),201).get("id").asString();
+        var parent = json.readTree("""
+                {"version":1,"name":"交互","nodes":[
+                 {"id":"s","type":"START","label":"开始","x":0,"y":0},
+                 {"id":"child","type":"SUBFLOW","label":"调用","value":"","x":0,"y":100,
+                  "config":{"workflowId":"%s","revision":"1"}},
+                 {"id":"ask","type":"INPUT","label":"补充","value":"补充 {{input}}","x":0,"y":200},
+                 {"id":"e","type":"END","label":"结束","config":{"input":"{{child.output}} / {{ask.output}}"},"x":0,"y":300}],
+                 "edges":[{"source":"s","target":"child"},{"source":"child","target":"ask"},{"source":"ask","target":"e"}]}
+                """.formatted(id));
+        var workflow = api("workflows",Map.of("workflow",parent),201).get("id").asString();
+        api("workflows/"+id+"/versions",Map.of("expectedRevision",1,"workflow",json.readTree(child.replace("V1","V2"))),200);
+        var first=api("chats",Map.of("workflowId",workflow,"revision",1,"input","水泵"),202);
+        var path="chats/"+first.get("chat").get("id").asString();
+        var paused=finished(path,first);
+        assertEquals("WAITING",paused.get("message").get("status").asString());
+        assertEquals("补充 V1 水泵",paused.get("message").get("answer").asString());
+        assertEquals("WAITING",api(path,null,200).get("messages").get(0).get("status").asString());
+        api(path+"/turns",Map.of("expectedTurn",1,"input","不应新增"),409);
+        var url=path+"/turns/"+first.get("message").get("id").asString()+"/resume";
+        api(url,Map.of("nodeId","other","reply","X"),409);
+        var reply=Map.of("nodeId","ask","reply","跟进");
+        api(url,reply,202);
+        api(url,reply,409);
+        var end=finished(path,first);
+        assertEquals("V1 水泵 / 跟进",end.get("message").get("answer").asString());
+        assertEquals(7,end.get("steps").size());
+        assertEquals("child/1/t",end.get("steps").get(3).get("id").asString());
+    }
+
     private JsonNode finished(String path, JsonNode accepted) throws Exception {
         for (int i = 0; i < 200; i++) {
             var detail = api(path + "/turns/" + accepted.get("message").get("id").asString(), null, 200);

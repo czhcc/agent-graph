@@ -31,7 +31,7 @@
 | `POST /api/chats/{id}/turns` | `expectedTurn`、`input` | 202，提交下一轮 |
 | `GET /api/chats/{id}/turns/{turnId}` | 无 | 本轮 `message` 和有序的节点 `steps` |
 
-创建和续聊的 202 响应包含 `chat` 和 `message`。客户端使用 `chat.id` 和 `message.id` 查询运行状态。前端执行中每 650 毫秒查询一次，直到 `SUCCEEDED` 或 `FAILED`。节点轨迹在节点开始和结束时分别写入。快速节点可能在两次轮询之间完成。响应按轮返回完整文本，不做逐字流式输出。
+创建和续聊的 202 响应包含 `chat` 和 `message`。客户端使用 `chat.id` 和 `message.id` 查询运行状态。前端执行中每 650 毫秒查询一次，直到 `WAITING`、`SUCCEEDED` 或 `FAILED`。节点轨迹在节点开始和结束时分别写入。快速节点可能在两次轮询之间完成。响应按轮返回完整文本，不做逐字流式输出。
 
 续聊时传入最近一次读取的 `chat.turnCount` 作为 `expectedTurn`。轮次过期或上一轮正在运行时返回 409。每个会话绑定一个工作流 ID 和版本号，归档后可继续旧会话，无法从归档工作流新建会话。每次智能体调用按时间顺序注入最近的完整成功问答对，最多 10 轮、32000 字符，角色为 user 和 assistant。失败轮次保留用于调试。
 
@@ -108,7 +108,7 @@
 
 配置版本过期、名称重复或删除被引用的模型返回 409。模型连接测试失败返回 502。配置版本与工作流版本独立。
 
-仅 `AGENT` 节点可携带可选的 `modelId`，取值为模型配置 UUID。省略或置空时走系统默认模型。下例使用示意 ID，实际请选用当前数据库中的配置。
+`AGENT`、`LLM`、`EXTRACT` 和 `CLASSIFY` 节点可携带可选的 `modelId`，取值为模型配置 UUID。省略或置空时走系统默认模型。下例使用示意 ID，实际请选用当前数据库中的配置。
 
 ```json
 {"id":"summarize","type":"AGENT","label":"生成摘要","value":"概括工单","x":0,"y":180,"modelId":"00000000-0000-4000-8000-000000000001"}
@@ -130,7 +130,7 @@
 
 配置包括唯一名称 `name`、完整 HTTP(S) 地址 `endpoint`、协议 `transport`（`STREAMABLE_HTTP` 或 `SSE`）、认证方式 `authType`（`NONE`、`BEARER` 或 `X_API_KEY`）、凭证 `token` 和启用状态 `enabled`。地址不接受用户信息、查询参数或片段。编辑时凭证留空沿用原值，仅限地址、协议和认证方式未变。连接或凭证变更会清空缓存。每个服务最多缓存 2000 个工具，包含 `name`、`description` 和 `inputSchema`。刷新失败返回 502，不写入部分结果。版本冲突、名称重复或尝试删除、更换已引用服务的地址或协议返回 409。
 
-仅 `AGENT` 节点可通过 `mcpTools` 指定最多 128 个不同的服务 ID 与工具名组合。旧工作流未指定时默认为空。示例中的 UUID 需要替换为本库的服务 ID。
+独立 `MCP` 节点必须指定一个工具。`AGENT` 节点可通过 `mcpTools` 指定最多 128 个不同的服务 ID 与工具名组合。旧工作流未指定时默认为空。示例中的 UUID 需要替换为本库的服务 ID。
 
 ```json
 {
@@ -175,17 +175,77 @@
 
 工作流包含 `version`（整数 1）、`name`、`nodes` 和 `edges`。完整示例见 [example.json](../frontend/src/example.json)。
 
-节点字段有 `id`、`type`、`label`、`value`、`x` 和 `y`。ID 使用字母开头的 1 至 48 位字母、数字、下划线或短横线。坐标仅用于画布。连线使用 `source` 和 `target` 引用 ID。条件连线必须指定 `branch`，其他连线省略该字段。
+节点字段有 `id`、`type`、`label`、`value`、`x` 和 `y`。ID 使用字母开头的 1 至 48 位字母、数字、下划线或短横线。坐标仅用于画布。连线使用 `source` 和 `target` 引用 ID。多出口节点的连线必须指定 `branch`，其他连线省略该字段。
 
-| type | value | 输出规则 |
+### 节点输入和输出
+
+节点保留原有 `value` 字段，新增可选的 `config` 对象，所有配置值均为字符串。未填写 `config.input` 时，普通节点默认接收上一节点的输出。填写后先用上游数据渲染输入，再执行节点。结束节点的输入就是最终返回值。ID 与显示名称独立，改名不影响引用。
+
+| 引用 | 取值 |
+| --- | --- |
+| `{{input}}` | 在输入映射中指上一步的输出，在模板中指映射后的当前输入 |
+| `{{start.output}}` | ID 为 start 的开始节点收到的原始消息 |
+| `{{review.input}}`、`{{review.output}}` | 上游节点实际输入、输出 |
+| `{{route.branch}}` | 条件、分类、审核选中的 yes 或 no |
+| `{{lookup.output.items.0.name}}` | 按对象字段和从 0 开始的数组下标读取 JSON |
+| `{{vars.ticket}}` | 变量赋值节点定义的本次调用局部变量 |
+| `{{accepted.output?}}` | 允许上游分支未执行或 JSON 字段缺失，此时使用空字符串 |
+
+点击变量按钮选择来源。校验器按连线检查依赖，拒绝不存在、自己、下游以及并行另一侧的节点。互斥分支汇合后，对分支专属值要使用 `?`，或直接使用当前路径的 `{{input}}`。变量值按文本插入一次，用户输入中的模板标记不会再次执行。只有当前图中的已完成节点可供引用，子流程和其他会话有独立作用域。
+
+例如，下游智能体可以同时收到原始工单和上游接口返回的城市。
+
+```json
+{
+  "id": "review", "type": "AGENT", "label": "研判", "x": 0, "y": 280,
+  "value": "分析设备故障对业务的影响。",
+  "config": {"input": "工单 {{start.output}}\n城市 {{lookup.output.city}}"}
+}
+```
+
+### 节点类型
+
+| 类型 | value | 配置及输出 |
 | --- | --- | --- |
-| START | 空字符串 | 接收试运行输入 |
-| CONDITION | 关键词 | 保留当前文本，按区分大小写的子串匹配选择 yes 或 no |
-| TEMPLATE | 文本模板 | 用上游文本替换全部 `{{input}}`，无表达式求值 |
-| AGENT | 独立配置填写系统提示词，引用智能体时留空 | 将上游文本作为用户消息，返回最终助手文本 |
-| END | 空字符串 | 返回进入节点的文本 |
+| START / END | 空 | 原始输入 / 最终返回值 |
+| AGENT | 独立系统提示词或留空引用 agentId | 保留 AgentScope、多轮历史、模型、MCP 和 Skill。共享智能体使用节点输入映射传递变量 |
+| LLM | 系统提示词 | 按 modelId 单次调用，无自动工具调用、历史注入或 ReAct 循环 |
+| CLASSIFY | 两个不同意图，用逗号分隔 | 输出意图名称，按顺序走 yes / no。演示模式检查是否包含首个意图 |
+| EXTRACT | 逗号分隔的字段名 | 返回 JSON 对象。演示模式从输入 JSON 中取指定字段 |
+| KNOWLEDGE | 每行一段的本地知识文本 | 按词和中文相邻字匹配，取前 limit 段，默认 3。没有命中返回空文本 |
+| DOCUMENT | 文本，留空读取节点输入 | 支持 UTF-8 纯文本、基础 Markdown 和 HTML 清理、JSON 规范化。文件内容随工作流保存 |
+| CONDITION | 比较值 | operator 支持 contains、equals、starts、gt、lt。输出原输入，按结果走 yes / no |
+| LOOP | 循环模板 | 默认 3 轮，limit 控制上限，结果包含 until 时提前停止。输出最后一轮结果 |
+| ITERATE | 逐项模板 | 输入为 JSON 数组或非空行，输出按顺序排列的结果字符串数组，项数超出 limit 时失败 |
+| PARALLEL / JOIN | 汇聚可填模板 | 端口 yes、no 对应 A、B，两路并行运行。JOIN 等待两路完成，默认按 A、B 顺序用 separator 拼接 |
+| ASSIGN | 唯一变量名 | 将当前输入绑定到变量并原样传递。命名遵循节点 ID 规则，保留 input、output、branch |
+| AGGREGATE | 每行一个模板 | 忽略空项，mode 为 first 时取首个非空值，join 时按 separator 拼接 |
+| TEMPLATE | 文本模板 | 渲染后输出字符串 |
+| LIST | 空 | 读取数组或多行文本，mode 支持 unique、sort、reverse、count、join、first、last。列表项按文本处理 |
+| MCP | JSON 参数对象 | mcpTools 只能有一个已启用并已发现的工具。直接调用，优先返回结构化结果 |
+| HTTP | GET 查询参数对象或 POST 请求体 | config.url 为固定地址，method 为 GET 或 POST，POST 留空发送当前输入。仅接受 2xx |
+| CODE | 受限 SpEL 表达式 | 可用 #input、#length、#number，支持算术、比较和三元运算，如 `#number * 2 + 1`。禁止类型、属性、方法和赋值 |
+| INPUT | 补充提示 | 暂停，继续时将用户补充文本作为输出 |
+| OUTPUT | 消息模板 | 在本轮对话 intermediate 中展示，并作为当前节点输出 |
+| APPROVAL | 审核提示 | 暂停，通过走 yes，驳回走 no。审核前输入原样传给后续节点 |
+| SUBFLOW | 空 | workflowId 和 revision 固定子流程版本。传入当前节点输入，返回子流程最终结果 |
 
-每张图允许 2 至 32 个节点、最多 64 条边，恰好一个开始和一个结束节点。条件节点各有一条 yes 和 no 出边，其他非终点各有一条出边。允许分支汇合，每次运行只走一条路径。所有节点必须可达，禁止环、悬空边和重复端口。输入上限 8000 字符，节点参数上限 4000 字符，每步输出上限 16000 字符，模型节点单次等待上限 45 秒。
+循环与迭代中 `{{index}}` 从 1 计数，`{{item}}` 是当前项（循环中为原输入），`{{previous}}` 是前次结果（第一轮为输入）。两类节点都可选择已保存的子流程作为执行体，每轮把模板结果作为子流程输入，轨迹 ID 如 `batch/2/review`。分隔符 separator 默认换行。
+
+每张图 2 至 32 个节点、最多 64 条边，恰好一个开始和一个结束。条件、意图分类、并行和审核均需 yes 与 no 两条出边，其余非终点各一条。禁止悬空端口、不可达节点和任意回边。并行两路各经过至少一个节点，内部只支持独立直线路径，最终连接同一个汇聚节点。需要等待用户的节点放在主图的非并行区域。循环或迭代最多 50 次，子流程最多嵌套 4 层，单次执行含子图最多 256 个节点。初始输入上限 8000 字符，单步输入和输出各 16000 字符，知识和文档源文本最多 64000 字符，其他节点参数最多 4000 字符。
+
+HTTP 的目标来源须由服务端环境变量 `AGENT_GRAPH_HTTP_ORIGINS` 明确允许，例如 `https://api.example.org,https://internal.example.org:8443`，不带路径和尾斜线，默认禁止访问，不跟随重定向。HTTP 和 MCP 的 JSON 模板把变量放在字符串双引号内，例如 `{"q":"{{input}}"}`，变量按 JSON 字符串转义。导入工作流前检查 URL、子流程、模型和工具授权。地址、文本、输入及输出可能写入快照或调试记录，请勿包含密钥。
+
+### 等待与恢复
+
+迁移 V7（[H2](../backend/bootstart/src/main/resources/db/migration/h2/V7__workflow_interaction.sql)、[PostgreSQL](../backend/bootstart/src/main/resources/db/migration/postgresql/V7__workflow_interaction.sql)）为对话轮次新增 waiting_node 和 intermediate。等待时接口返回 WAITING，提示在当前回复和最后一个步骤的 output 中。提交后继续同一轮，用户输入使用任意非空文本，审核只接受 yes 或 no。
+
+| 接口 | 请求 | 行为 |
+| --- | --- | --- |
+| `POST /api/runs/{runId}/resume` | `{"nodeId":"decision","reply":"no"}` | 同步继续试运行，内存保留最多 32 项、15 分钟，重启失效 |
+| `POST /api/chats/{id}/turns/{turnId}/resume` | `{"nodeId":"owner","reply":"张工"}` | 202，轮询原轮次。重复提交或等待节点已变化返回 409 |
+
+对话从数据库恢复已完成节点、变量和选中的分支，跳过已完成的外部调用。等待期间不受执行超时清理影响。继续时会重新校验当前模型、智能体、工具与 Skill 配置。无等待点的意外中断仍按失败处理。可导入 [工单审核示例](../frontend/src/approval.json) 检查通过、补充和驳回路径。
 
 ## Admin 迁移范围
 
@@ -195,4 +255,4 @@
 - 导入前会提示确认。不会迁移供应商配置、用户消息模板、变量引用、重试策略或输出映射。请核对提示词、输入和输出后再运行。
 - 遇到其他节点类型将拒绝导入。导出的文件统一使用 Agent Graph v1，不支持直接回写 Admin。
 
-当前使用 Vue 画布和自定义执行契约。工作流版本保存在服务端，未提交草稿留在浏览器。对话和逐轮轨迹持久化，单独的画布试运行不进入对话历史。并行、循环、人工审批、Durable 恢复和 AG-UI 事件流均未接入。
+当前使用 Vue 画布和自定义执行契约。工作流版本保存在服务端，未提交草稿留在浏览器。对话和逐轮轨迹持久化，单独的画布试运行不进入对话历史。对话使用轮询获取进度。

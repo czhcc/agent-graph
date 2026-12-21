@@ -166,3 +166,31 @@ test('discover paged HTTP and SSE tools, scope by node and disambiguate duplicat
     await expect(page.getByRole('status')).toContainText('工具不可用')
   } finally {a.close(); b.close()}
 })
+
+test('direct MCP node passes escaped variables without a model', async ({page})=>{
+  const f=await fixture('direct',false)
+  try {
+    await login(page)
+    page.on('dialog',d=>d.accept())
+    const {csrf}=await (await page.request.get('/api/session')).json()
+    const res=await page.request.post('/api/mcp/servers',{headers:{'X-CSRF-TOKEN':csrf},data:{
+      name:'direct-'+Date.now(),endpoint:f.url+'/mcp',transport:'STREAMABLE_HTTP',authType:'BEARER',token:'fixture-A',enabled:true,
+    }})
+    expect(res.ok()).toBeTruthy()
+    const serverId=(await res.json()).id
+    const refreshed=await page.request.post('/api/mcp/servers/'+serverId+'/refresh',{headers:{'X-CSRF-TOKEN':csrf},data:{}})
+    expect(refreshed.ok()).toBeTruthy()
+    await page.reload()
+    const flow={version:1,name:'直连',nodes:['START','MCP','END'].map((type,i)=>({
+      id:'n'+i,type,label:type,value:i===1?'{"q":"{{input}}"}':'',x:0,y:i*135,
+      mcpTools:i===1?[{serverId,name:'lookup'}]:[],
+    })),edges:[0,1].map(i=>({source:'n'+i,target:'n'+(i+1)}))}
+    await page.locator('header input[type=file]').setInputFiles({name:'direct.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(flow))})
+    await page.getByRole('button',{name:'试运行',exact:true}).click()
+    await page.getByLabel('运行输入').fill('设备"A"')
+    await page.getByRole('button',{name:'运行工作流'}).click()
+    await expect(page.locator('.output')).toHaveText('answer-direct')
+    expect(f.calls).toEqual(['lookup:设备"A"'])
+    expect(f.offered).toHaveLength(0)
+  } finally {f.close()}
+})

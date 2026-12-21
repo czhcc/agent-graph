@@ -207,3 +207,28 @@ footer i { height:12px; border-right:1px solid var(--line); margin:0 5px }
 @media(max-width:1110px) {
   .actions button[title="智能体管理"] { font-size:0; gap:0 }
 }
+
+.LLM,.CLASSIFY,.EXTRACT { --fg:#6940c4; --bg:#f1ecff }
+.KNOWLEDGE,.DOCUMENT,.INPUT,.OUTPUT { --fg:#027e74; --bg:#e1f7f2 }
+.LOOP,.ITERATE,.JOIN,.PARALLEL,.APPROVAL { --fg:#ae6112; --bg:#fff0da }
+.ASSIGN,.AGGREGATE,.LIST,.SUBFLOW { --fg:#2266c1; --bg:#e9f2ff }
+.MCP,.HTTP,.CODE { --fg:#ab4170; --bg:#fde9f1 }
+.node-search,.form select { display:block; width:100%; margin-top:7px; font:inherit; font-weight:400; color:inherit; background:white; border:1px solid #d6dee7; padding:9px; border-radius:8px }
+.library .node-search { margin:15px 0 6px; font-size:13px }
+.library .node-group h3 { color:#60748a; margin:14px 4px 7px; font-size:12px; letter-spacing:.5px }
+.node-group h3 small { font-weight:500; color:#718396 }
+.node-group .item { padding:7px; margin-bottom:5px; font-size:13px; gap:8px }
+.node-group .item .icon { width:31px; height:31px }
+.node-group .item small { margin-top:0 }
+.branches span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.form .identity { margin-bottom:14px }
+.decisions { display:flex; gap:6px }
+.form .var-field textarea,.form .var-field input { margin-top:6px }
+.form select { max-width:100%; font-size:13px }
+.form .test b { font-size:12px }
+.sample-link { color:var(--teal); font-size:13px; background:var(--soft); padding:7px }
+@media(max-width:850px) {
+  .library .node-search,.node-group h3 small { display:none }
+  .sample-link,.node-group .item { font-size:11px; white-space:normal; text-align:center; flex-direction:column; padding:5px 2px }
+  .node-group .item { line-height:1.3 }
+}

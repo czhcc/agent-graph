@@ -35,7 +35,7 @@ test('Admin graph migrates its layout and system prompt without provider setting
   assert.throws(() => migrateAdmin(JSON.stringify({nodes,edges})), /Script/)
 })
 
-test('only agent nodes can carry a model UUID, no profile credentials are exported', () => {
+test('only model-enabled nodes can carry a model UUID, no profile credentials are exported', () => {
   const data = JSON.parse(json)
   const id = '00000000-0000-0000-0000-000000000123'
   Object.assign(data.nodes[2], {modelId:id,apiKey:'not-a-secret',baseUrl:'http://localhost'})
@@ -103,4 +103,22 @@ test('shared agents replace inline settings during export and mixed imports are 
     out.nodes[2]={...agent,...change}
     assert.throws(()=>readFlow(JSON.stringify(out)),/智能体引用无效/)
   }
+})
+
+import { externalAccess, kinds, upstream } from '../src/workflow.ts'
+
+test('all node kinds and references survive export, upstream choices exclude parallel siblings',()=>{
+  const demo=JSON.parse(readFileSync(new URL('../src/approval.json',import.meta.url),'utf8'))
+  const editor=readFlow(JSON.stringify(demo))
+  assert.deepEqual(writeFlow(editor.name,editor.nodes,editor.edges),demo)
+  assert.equal(upstream(demo,'record').some(n=>n.id==='review'),false)
+  assert.equal(upstream(demo,'merge').some(n=>n.id==='review'),true)
+  assert.equal(kinds.length,24)
+  const flow={version:1 as const,name:'nodes',edges:[],nodes:kinds.map((type,i)=>({
+    id:'n'+i,type,label:type,value:'',x:0,y:i*100,config:{input:'{{n0.output}}'},
+  }))}
+  const imported=readFlow(JSON.stringify(flow))
+  assert.deepEqual(writeFlow(imported.name,imported.nodes,imported.edges),flow)
+  assert.ok(externalAccess(flow,'demo'))
+  assert.throws(()=>readFlow(JSON.stringify({...flow,nodes:[{...flow.nodes[1],config:{apiKey:'private'}}]})),/配置/)
 })
