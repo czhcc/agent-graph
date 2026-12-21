@@ -1,25 +1,26 @@
-package com.czhcc.agentgraph;
+package com.czhcc.agentgraph.app;
 
+import com.czhcc.agentgraph.common.Workflow;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.net.InetSocketAddress;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 
-import static com.czhcc.agentgraph.Workflow.*;
+import static com.czhcc.agentgraph.common.Workflow.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class GraphEngineTest {
     private final GraphEngine engine = new GraphEngine(new AgentNode("demo", "", "", ""));
 
     private Workflow example() throws Exception {
-        var file = Path.of("../frontend/src/example.json");
-        return JsonMapper.builder().build().readValue(Files.readString(file), Workflow.class);
+        try (var example = getClass().getResourceAsStream("/example.json")) {
+            assertNotNull(example, "Missing shared workflow fixture");
+            return JsonMapper.builder().build().readValue(example, Workflow.class);
+        }
     }
 
     @Test

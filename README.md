@@ -47,7 +47,10 @@ npm run dev
 
 | 目录 | 实现 |
 | --- | --- |
-| [backend](backend) | Spring Boot 4.2.0、SAA Graph Core 2.1.0.1、AgentScope Java 2.0.5 |
+| [backend](backend/pom.xml) | Maven 父工程，聚合三个模块并管理依赖版本 |
+| [backend/common](backend/common) | 工作流、节点和连线的数据结构，仅依赖 JDK 21 |
+| [backend/app](backend/app) | REST 接口、工作流校验、SAA Graph Core 2.1.0.1 编排和 AgentScope Java 2.0.5 节点 |
+| [backend/bootstart](backend/bootstart) | Spring Boot 4.2.0 启动类、应用配置和可执行 JAR |
 | [frontend](frontend) | Vue 3、TypeScript、Vue Flow、Vite |
 | [示例工作流](frontend/src/example.json) | 前后端测试共用的 Agent Graph v1 数据 |
 | [工作流契约](docs/workflow.md) | 节点与分支语义、API、Admin 迁移范围 |
@@ -63,6 +66,13 @@ flowchart TD
     G --> H["AgentScope ReActAgent"]
     H --> I["结果与逐节点轨迹"]
     F --> I
+```
+
+后端依赖方向为 `bootstart → app → common`。使用 IntelliJ IDEA 时导入 `backend/pom.xml`，启动 `bootstart` 中的 `com.czhcc.agentgraph.AgentGraphApplication`。在 `backend` 目录也可以通过以下命令构建并运行可执行包。
+
+```sh
+mvn clean package
+java -jar bootstart/target/agent-graph.jar
 ```
 
 两套框架使用正式发布版。SAA 2.1.0.1 的 [AgentScope Starter](https://github.com/alibaba/spring-ai-alibaba/blob/v2.1.0.1/spring-boot-starters/spring-ai-alibaba-starter-agentscope/pom.xml) 仍声明 AgentScope 1.0.9，因此本项目直接使用 Graph Core 的异步节点接口，对接 AgentScope 2。每次运行单独编译，模型节点按运行与节点隔离会话。

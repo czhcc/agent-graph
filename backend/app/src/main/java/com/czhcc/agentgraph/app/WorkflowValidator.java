@@ -1,8 +1,9 @@
-package com.czhcc.agentgraph;
+package com.czhcc.agentgraph.app;
 
+import com.czhcc.agentgraph.common.Workflow;
 import java.util.*;
 import java.util.regex.Pattern;
-import static com.czhcc.agentgraph.Workflow.*;
+import static com.czhcc.agentgraph.common.Workflow.*;
 
 final class WorkflowValidator {
     private static final Pattern ID = Pattern.compile("[a-zA-Z][a-zA-Z0-9_-]{0,47}");

@@ -1,5 +1,6 @@
-package com.czhcc.agentgraph;
+package com.czhcc.agentgraph.app;
 
+import com.czhcc.agentgraph.common.Workflow;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.converter.HttpMessageNotReadableException;

@@ -1,5 +1,6 @@
-package com.czhcc.agentgraph;
+package com.czhcc.agentgraph.app;
 
+import com.czhcc.agentgraph.common.Workflow;
 import io.agentscope.core.ReActAgent;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.message.Msg;

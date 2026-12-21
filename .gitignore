@@ -7,7 +7,9 @@
 !.env.example
 .DS_Store
 backend/target/
+backend/*/target/
 backend/.agentscope/
+backend/*/.agentscope/
 frontend/node_modules/
 frontend/dist/
 frontend/coverage/

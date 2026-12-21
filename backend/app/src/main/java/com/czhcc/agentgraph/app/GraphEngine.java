@@ -1,5 +1,6 @@
-package com.czhcc.agentgraph;
+package com.czhcc.agentgraph.app;
 
+import com.czhcc.agentgraph.common.Workflow;
 import com.alibaba.cloud.ai.graph.CompileConfig;
 import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.StateGraph;
@@ -11,7 +12,7 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import static com.alibaba.cloud.ai.graph.action.AsyncEdgeAction.edge_async;
 import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
-import static com.czhcc.agentgraph.WorkflowValidator.require;
+import static com.czhcc.agentgraph.app.WorkflowValidator.require;
 
 @Service
 final class GraphEngine {

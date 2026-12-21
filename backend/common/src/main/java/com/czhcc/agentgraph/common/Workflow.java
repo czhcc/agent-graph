@@ -1,4 +1,4 @@
-package com.czhcc.agentgraph;
+package com.czhcc.agentgraph.common;
 
 import java.util.List;
 
