@@ -17,7 +17,7 @@ import static com.czhcc.agentgraph.app.WorkflowValidator.require;
 @Service
 final class GraphEngine {
     record Step(String id, String label, Workflow.Type type, String input, String output,
-                String branch, long elapsedMs, String status, String model) {}
+                String branch, long elapsedMs, String status, String model, List<McpTools.Call> toolCalls) {}
     record Result(String runId, String mode, String output, List<Step> steps, long elapsedMs) {}
 
     private final AgentNode agent;
@@ -107,23 +107,25 @@ final class GraphEngine {
             current = node.id();
             var selection = bindings.byNode().get(node.id());
             String model = selection == null ? null : selection.label();
+            var calls = new java.util.concurrent.CopyOnWriteArrayList<McpTools.Call>();
             String branch = "";
             String output = text;
-            observer.accept(new Step(node.id(), node.label(), node.type(), text, "", "", 0, "RUNNING", model));
+            observer.accept(new Step(node.id(), node.label(), node.type(), text, "", "", 0, "RUNNING", model, List.of()));
             long before = System.nanoTime();
             try {
                 switch (node.type()) {
                     case CONDITION -> branch = text.contains(node.value()) ? "yes" : "no";
                     case TEMPLATE -> output = node.value().replace("{{input}}", text);
-                    case AGENT -> output = agent.execute(selection.model(), node.value(), text, id + "-" + node.id(), history);
+                    case AGENT -> output = agent.execute(selection.model(), node.value(), text, id + "-" + node.id(),
+                            history, bindings.grants().getOrDefault(node.id(), List.of()), calls);
                     case START, END -> { }
                 }
                 if (output.length() > 16000) throw new IllegalStateException("节点输出过长");
             } catch (RuntimeException ex) {
-                observer.accept(new Step(node.id(), node.label(), node.type(), text, "", "", elapsed(before), "FAILED", model));
+                observer.accept(new Step(node.id(), node.label(), node.type(), text, "", "", elapsed(before), "FAILED", model, List.copyOf(calls)));
                 throw ex;
             }
-            var step = new Step(node.id(), node.label(), node.type(), text, output, branch, elapsed(before), "SUCCEEDED", model);
+            var step = new Step(node.id(), node.label(), node.type(), text, output, branch, elapsed(before), "SUCCEEDED", model, List.copyOf(calls));
             steps.add(step);
             observer.accept(step);
             return Map.of("text", output, "branch", branch, "finished", node.type() == Workflow.Type.END);

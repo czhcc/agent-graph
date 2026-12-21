@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { Background, Handle, Position, VueFlow, setupVueFlow, type Connection, type Edge } from '@xyflow/vue'
-import { Cpu, LogOut, MessagesSquare, Bot, Check, FolderOpen, Save, History, CircleCheck, CircleStop, Download, FileText, GitBranch, GripVertical,
+import { Plug, Cpu, LogOut, MessagesSquare, Bot, Check, FolderOpen, Save, History, CircleCheck, CircleStop, Download, FileText, GitBranch, GripVertical,
   LayoutGrid, ListChecks, Maximize, Minus, Pencil, Play, Plus, RotateCcw, SlidersHorizontal,
   SquareTerminal, Trash2, Upload, Workflow as GraphLogo, Zap } from '@lucide/vue'
-import { connection, kinds, readFlow, writeFlow, usesModel, type Card, type Kind, type Result } from './workflow'
+import { connection, kinds, readFlow, writeFlow, usesModel, mcpNotice, type ToolRef, type Card, type Kind, type Result } from './workflow'
 import { migrateAdmin } from './admin'
 import * as api from './api'
+import McpPanel from './McpPanel.vue'
+import ToolPicker from './ToolPicker.vue'
 import ModelPanel from './ModelPanel.vue'
 import ChatRoom from './ChatRoom.vue'
 import VersionPanel from './VersionPanel.vue'
@@ -33,6 +35,8 @@ const failure = ref(false)
 function notice(text: string, error = false) { message.value = text; failure.value = error }
 const base = ref<api.Binding>()
 const modelPanel = ref(false)
+const mcpPanel = ref(false)
+const servers = ref<api.McpServer[]>([])
 const models = ref<api.ModelProfile[]>([])
 const lookup = (id?:string) => models.value.find(m => m.id === id)
 function modelLabel(id?:string) {
@@ -72,6 +76,9 @@ function editable(field: 'label'|'value'|'modelId') {
   })
 }
 const nodeModel = editable('modelId')
+function setTools(mcpTools:ToolRef[]) {
+  nodes.value = nodes.value.map(n => n.id === focusId.value ? {...n,data:{...n.data,mcpTools}} : n)
+}
 const nodeLabel = editable('label')
 const nodeValue = editable('value')
 const panel = ref<'settings'|'test'>('settings')
@@ -87,7 +94,7 @@ const flow = computed(() => writeFlow(name.value, nodes.value, edges.value))
 const json = computed(() => JSON.stringify(flow.value))
 const executed = computed(() => result.value?.steps.map(step => step.id) ?? [])
 const saved = ref(true)
-const editKey = computed(() => JSON.stringify([flow.value.nodes.map(n => [n.id,n.label,n.value,n.type,n.modelId]),
+const editKey = computed(() => JSON.stringify([flow.value.nodes.map(n => [n.id,n.label,n.value,n.type,n.modelId,n.mcpTools]),
   flow.value.edges, input.value]))
 watch(editKey, () => { result.value = undefined; message.value = '' })
 const dirty = computed(() => base.value ? json.value !== base.value.baseline : json.value !== example)
@@ -102,6 +109,7 @@ onMounted(async () => {
   try {
     mode.value = (await api.runtime()).mode
     models.value = await api.models()
+    servers.value = await api.mcpServers()
   }
   catch { notice('后端未连接，仍可编辑和导出', true) }
 })
@@ -206,7 +214,7 @@ async function submit(run: boolean) {
       result.value = undefined
       const info = await api.runtime()
       mode.value = info.mode
-      if (usesModel(flow.value,mode.value) && !window.confirm('工作流可能将节点输入和提示词发送至服务端配置的模型，确认运行？')) return
+      if (usesModel(flow.value,mode.value) && !window.confirm(mcpNotice(flow.value,servers.value)+'工作流可能将节点输入和提示词发送至服务端配置的模型，确认运行？')) return
       const response = await api.execute(flow.value, input.value)
       if (key === editKey.value) result.value = response
       else notice('画布已变更，请重新运行')
@@ -220,7 +228,7 @@ async function submit(run: boolean) {
 </script>
 
 <template>
-  <ChatRoom v-if="chat" :workflow="flow" :base="base" :dirty="dirty"
+  <ChatRoom v-if="chat" :servers="servers" :workflow="flow" :base="base" :dirty="dirty"
     @saved="bind($event,false)" @editor="backToEditor" @logout="$emit('logout')"
     @open="bind($event,true);backToEditor()"/>
   <template v-else>
@@ -236,6 +244,7 @@ async function submit(run: boolean) {
     <div class="actions">
       <button title="对话" class="chat-entry" @click="chat=true" :disabled="busy"><MessagesSquare/>对话</button>
       <button title="模型管理" aria-label="模型管理" @click="modelPanel=true" :disabled="busy"><Cpu/>模型管理</button>
+      <button title="MCP 服务" aria-label="MCP 服务" @click="mcpPanel=true" :disabled="busy"><Plug/>MCP 服务</button>
       <button title="工作流库" @click="versionPanel='library'" :disabled="busy"><FolderOpen/>工作流库</button>
       <button class="save-version" title="保存版本" @click="versionPanel='save'" :disabled="busy"><Save/>保存版本</button>
       <input hidden type="file" accept=".json" ref="file" @change="importFile" />
@@ -246,6 +255,8 @@ async function submit(run: boolean) {
       <button title="退出登录" aria-label="退出登录" @click="$emit('logout')"><LogOut/></button>
     </div>
   </header>
+  <McpPanel v-if="mcpPanel" :servers="servers" @close="mcpPanel=false"
+    @updated="servers=$event;result=undefined"/>
   <ModelPanel v-if="modelPanel" :models="models" @close="modelPanel=false"
     @updated="models=$event;result=undefined"/>
   <VersionPanel v-if="versionPanel" :view="versionPanel" :workflow="flow" :base="base" :dirty="dirty"
@@ -272,7 +283,7 @@ async function submit(run: boolean) {
     <section class="canvas" ref="canvas" @dragover.prevent
       @drop.prevent="insert($event.dataTransfer?.getData('text/plain') as Kind, $event)">
       <VueFlow v-model:nodes="nodes" v-model:edges="edges" fit-view :fit-view-options="fitOptions"
-        :min-zoom="0.15" :max-zoom="2" :delete-key-code="(versionPanel || modelPanel) ? null : ['Delete','Backspace']"
+        :min-zoom="0.15" :max-zoom="2" :delete-key-code="(versionPanel || modelPanel || mcpPanel) ? null : ['Delete','Backspace']"
         @connect="connect" @node-click="select($event.node.id)" @pane-click="focusId=''">
         <Background :gap="20" :size="1.1" color="#c8d0dc"/>
         <template #node-card="{id,data}">
@@ -335,9 +346,11 @@ async function submit(run: boolean) {
             </option>
           </select>
           <p v-if="nodeModel && !lookup(nodeModel)?.enabled" class="model-error">请重新选择可用模型，或在模型管理中启用该配置。</p>
-          <p v-else-if="!nodeModel && mode==='demo'">演示模型仅回显上游文本，不解析提示词。</p>
+          <p v-else-if="!nodeModel && mode==='demo'">演示模型仅回显上游文本，不解析提示词或调用工具。</p>
           <p v-else>此节点使用 OpenAI 兼容接口。</p>
-          <label>系统提示词<textarea v-model="nodeValue" rows="7" maxlength="4000"/></label>
+          <label>系统提示词<textarea v-model="nodeValue" rows="5" maxlength="4000"/></label>
+          <ToolPicker :key="active.id" :servers="servers" :selected="active.data.mcpTools ?? []" :disabled="busy"
+            @change="setTools" @manage="mcpPanel=true"/>
         </template>
         <template v-else-if="active.data.kind==='TEMPLATE'">
           <label>文本模板<textarea v-model="nodeValue" rows="6" maxlength="4000"/></label>
@@ -359,6 +372,7 @@ async function submit(run: boolean) {
             <summary><span>{{step.label}} {{step.branch==='yes'?'· 是':step.branch==='no'?'· 否':''}}</span>
               <small>{{step.elapsedMs}} ms</small></summary>
             <p v-if="step.model">模型 · {{step.model}}</p>
+            <p v-for="(call,i) in step.toolCalls" :key="i">MCP · {{call.server}} / {{call.tool}} · {{call.status==='SUCCEEDED'?'成功':'失败'}} · {{call.elapsedMs}} ms</p>
             <p>{{step.output}}</p>
           </details>
           <p class="runid">{{result.runId}}</p>

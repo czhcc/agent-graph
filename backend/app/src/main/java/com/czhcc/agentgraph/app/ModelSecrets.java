@@ -52,18 +52,22 @@ final class ModelSecrets {
         return key;
     }
 
-    private Cipher cipher(int mode, ModelProfile profile, byte[] iv) throws GeneralSecurityException, IOException {
+    private Cipher cipher(int mode, String binding, byte[] iv) throws GeneralSecurityException, IOException {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(mode, key(mode == Cipher.ENCRYPT_MODE), new GCMParameterSpec(128, iv));
-        cipher.updateAAD((profile.id + "@" + profile.baseUrl).getBytes(UTF_8));
+        cipher.updateAAD(binding.getBytes(UTF_8));
         return cipher;
     }
 
     String encrypt(ModelProfile profile, String secret) {
+        return encrypt(profile.id + "@" + profile.baseUrl, secret);
+    }
+
+    String encrypt(String binding, String secret) {
         try {
             byte[] iv = new byte[12];
             random.nextBytes(iv);
-            byte[] bytes = cipher(Cipher.ENCRYPT_MODE, profile, iv).doFinal(secret.getBytes(UTF_8));
+            byte[] bytes = cipher(Cipher.ENCRYPT_MODE, binding, iv).doFinal(secret.getBytes(UTF_8));
             return Base64.getEncoder().encodeToString(ByteBuffer.allocate(12 + bytes.length).put(iv).put(bytes).array());
         } catch (GeneralSecurityException | IOException | IllegalArgumentException ex) {
             throw new IllegalArgumentException("无法保存密钥，请检查模型主密钥及文件权限");
@@ -71,14 +75,18 @@ final class ModelSecrets {
     }
 
     String decrypt(ModelProfile profile) {
+        return decrypt(profile.id + "@" + profile.baseUrl, profile.encryptedKey);
+    }
+
+    String decrypt(String binding, String encrypted) {
         try {
-            var bytes = Base64.getDecoder().decode(profile.encryptedKey);
+            var bytes = Base64.getDecoder().decode(encrypted);
             if (bytes.length < 28) throw new IllegalArgumentException();
             var iv = new byte[12];
             ByteBuffer.wrap(bytes).get(iv);
-            return new String(cipher(Cipher.DECRYPT_MODE, profile, iv).doFinal(bytes, 12, bytes.length - 12), UTF_8);
+            return new String(cipher(Cipher.DECRYPT_MODE, binding, iv).doFinal(bytes, 12, bytes.length - 12), UTF_8);
         } catch (GeneralSecurityException | IOException | IllegalArgumentException ex) {
-            throw new IllegalArgumentException("无法读取模型密钥，请恢复模型主密钥或重新填写 API Key");
+            throw new IllegalArgumentException("无法读取凭证，请恢复主密钥或重新填写凭证");
         }
     }
 }

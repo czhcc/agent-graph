@@ -73,6 +73,57 @@ class ModelProfileTest {
         api("runs", Map.of("workflow",flow,"input","测试"), 400);
     }
 
+    @Test
+    void protectsMcpCredentialsAndRejectsStaleChanges() throws Exception {
+        String base = "mcp/servers";
+        api(base, null, 401);
+        csrf = TestLogin.login(client, port);
+        var data = new java.util.HashMap<String, Object>();
+        data.put("name", "台账");
+        data.put("transport", "STREAMABLE_HTTP");
+        data.put("authType", "BEARER");
+        data.put("endpoint", "https://example.org/mcp");
+        data.put("enabled", true);
+        api(base, data, 400);
+        data.put("token", "temporary-test-token");
+        data.put("endpoint", "https://example.org/mcp?token=invalid");
+        api(base, data, 400);
+        data.put("endpoint", "https://example.org/mcp");
+        var server = api(base, data, 201);
+        assertFalse(server.has("token"));
+        assertFalse(server.has("encryptedToken"));
+        assertFalse(api(base, null, 200).toString().contains("temporary-test-token"));
+        api(base, data, 409);
+        String path = base + "/" + server.get("id").asString();
+        api(path + "/delete", Map.of(), 409);
+        data.put("expectedVersion", server.get("version").asLong());
+        data.put("token", "");
+        data.put("endpoint", "https://example.net/mcp");
+        api(path, data, 400);
+        data.put("endpoint", server.get("endpoint").asString());
+        data.put("enabled", false);
+        var disabled = api(path, data, 200);
+        api(path, data, 409);
+        api(path + "/refresh", Map.of(), 400);
+        api(path + "/delete", Map.of("expectedVersion", disabled.get("version").asLong()), 200);
+    }
+
+    @Test
+    void rejectsUnknownMcpToolsBeforeExecuting() throws Exception {
+        csrf = TestLogin.login(client, port);
+        var flow = json.readTree("""
+                {"version":1,"name":"服务缺失","nodes":[
+                 {"id":"a","type":"START","label":"开始","value":"","x":1,"y":0},
+                 {"id":"b","type":"AGENT","label":"研判","value":"test","x":1,"y":100,
+                  "mcpTools":[{"serverId":"70000000-0000-0000-0000-000000000321","name":"lookup"}]},
+                 {"id":"c","type":"END","label":"结束","value":"","x":1,"y":200}],
+                 "edges":[{"source":"a","target":"b"},{"source":"b","target":"c"}]}
+                """);
+        api("workflows/validate", flow, 400);
+        api("workflows", Map.of("workflow",flow), 400);
+        api("runs", Map.of("workflow",flow,"input","测试"), 400);
+    }
+
     private JsonNode api(String path, Object body, int status) throws Exception {
         var builder = HttpRequest.newBuilder(TestLogin.url(port, path));
         if (csrf != null) builder.header("X-CSRF-TOKEN", csrf);

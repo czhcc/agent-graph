@@ -11,6 +11,12 @@
   <artifactId>app</artifactId>
 
   <dependencies>
+    <!-- Match the Java MCP SDK bundled with AgentScope 2.0.5. -->
+    <dependency>
+      <groupId>io.modelcontextprotocol.sdk</groupId>
+      <artifactId>mcp</artifactId>
+      <version>0.17.2</version>
+    </dependency>
     <dependency>
       <groupId>com.czhcc</groupId>
       <artifactId>common</artifactId>

@@ -87,3 +87,19 @@ export const saveModel = (edit:ModelEdit,id?:string) =>
 export const testModel = (id:string) => request<{elapsedMs:number}>(`models/${id}/test`,{})
 export const deleteModel = (profile:ModelProfile) =>
   request<{deleted:boolean}>(`models/${profile.id}/delete`,{expectedVersion:profile.version})
+
+export type McpTool = {name:string; description:string; inputSchema:Record<string,unknown>}
+export type McpServer = {
+  id:string; name:string; endpoint:string; transport:'STREAMABLE_HTTP'|'SSE'
+  authType:'NONE'|'BEARER'|'X_API_KEY'; enabled:boolean; version:number
+  refreshedAt:string|null; tools:McpTool[]
+}
+export type McpEdit = Pick<McpServer,'name'|'endpoint'|'transport'|'authType'|'enabled'> & {
+  token:string; expectedVersion?:number
+}
+export const mcpServers = () => request<McpServer[]>('mcp/servers')
+export const saveMcp = (data:McpEdit,id?:string) =>
+  request<McpServer>(id ? 'mcp/servers/'+id : 'mcp/servers',data)
+export const refreshMcp = (id:string) => request<McpServer>(`mcp/servers/${id}/refresh`,{})
+export const deleteMcp = (server:McpServer) =>
+  request<{deleted:boolean}>(`mcp/servers/${server.id}/delete`,{expectedVersion:server.version})

@@ -2,13 +2,15 @@ import type { Node, Edge } from '@xyflow/vue'
 
 export const kinds = ['START', 'AGENT', 'CONDITION', 'TEMPLATE', 'END'] as const
 export type Kind = typeof kinds[number]
-export type Data = { kind: Kind; label: string; value: string; modelId?: string }
+export type ToolRef = {serverId:string; name:string}
+export type ToolCall = {server:string; tool:string; status:string; elapsedMs:number}
+export type Data = { kind: Kind; label: string; value: string; modelId?: string; mcpTools?:ToolRef[] }
 export type Card = Node<Data, 'card'>
 export type Link = { source: string; target: string; branch?: string | null }
 export type Workflow = {
   version: 1
   name: string
-  nodes: { id: string; type: Kind; label: string; value: string; modelId?: string | null; x: number; y: number }[]
+  nodes: { id: string; type: Kind; label: string; value: string; modelId?: string | null; mcpTools?:ToolRef[]; x: number; y: number }[]
   edges: Link[]
 }
 export type Result = {
@@ -16,7 +18,7 @@ export type Result = {
   elapsedMs: number
   mode: string
   output: string
-  steps: { id: string; label: string; type: Kind; input:string; model?:string|null; status:"RUNNING"|"SUCCEEDED"|"FAILED"; output: string; branch: string; elapsedMs: number }[]
+  steps: { id: string; label: string; type: Kind; input:string; model?:string|null; toolCalls?:ToolCall[]|null; status:"RUNNING"|"SUCCEEDED"|"FAILED"; output: string; branch: string; elapsedMs: number }[]
 }
 
 export function connection({ source, target, branch }: Link): Edge {
@@ -28,6 +30,22 @@ export function connection({ source, target, branch }: Link): Edge {
   }
 }
 
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+function readTools(type:Kind, refs?:ToolRef[]):ToolRef[] {
+  if (refs == null) return []
+  if (!Array.isArray(refs) || refs.length>128 || (refs.length && type!=='AGENT')) throw new Error('MCP 工具配置无效')
+  const keys = new Set<string>()
+  return refs.map(ref => {
+    if (!ref || typeof ref.serverId!=='string' || !uuid.test(ref.serverId) ||
+        typeof ref.name!=='string' || !ref.name.trim() || ref.name.length>256) throw new Error('MCP 工具引用无效')
+    const serverId = ref.serverId.toLowerCase()
+    const key = serverId+'/'+ref.name
+    if (keys.has(key)) throw new Error('MCP 工具重复')
+    keys.add(key)
+    return {serverId,name:ref.name}
+  })
+}
+
 export function readFlow(raw: string) {
   const data: Workflow = JSON.parse(raw)
   if (data?.version !== 1 || typeof data.name !== 'string' || !Array.isArray(data.nodes)
@@ -35,18 +53,18 @@ export function readFlow(raw: string) {
     throw new Error('需要 Agent Graph v1 格式的 JSON 文件')
   }
   const ids = new Set<string>()
-  const nodes = data.nodes.map(({ id, type, label, value, x, y, modelId }): Card => {
+  const nodes = data.nodes.map(({ id, type, label, value, x, y, modelId, mcpTools }): Card => {
     if (typeof id !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_-]{0,47}$/.test(id) || ids.has(id)
       || !kinds.includes(type) || typeof label !== 'string' || (typeof value !== 'string' && !((type==='START' || type==='END') && value == null))
       || !Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x)>100000 || Math.abs(y)>100000) {
       throw new Error('节点数据无效或 ID 重复')
     }
     if (modelId != null && (type !== 'AGENT' || typeof modelId !== 'string'
-      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(modelId))) {
+      || !uuid.test(modelId))) {
       throw new Error('智能体模型引用无效')
     }
     ids.add(id)
-    return { id, type: 'card', position: { x, y }, data: { kind: type, label, value: value ?? '', modelId: modelId?.toLowerCase() } }
+    return { id, type: 'card', position: { x, y }, data: { kind: type, label, value: value ?? '', modelId: modelId?.toLowerCase(), mcpTools:readTools(type,mcpTools) } }
   })
   const edges = data.edges.map(edge => {
     if (!ids.has(edge.source) || !ids.has(edge.target) || ![undefined, null, '', 'yes', 'no'].includes(edge.branch)) {
@@ -62,6 +80,7 @@ export function writeFlow(name: string, nodes: Card[], edges: Edge[]): Workflow 
     version: 1, name,
     nodes: nodes.map(({ id, data, position }) => ({
       id, type: data.kind, label: data.label, value: data.value, x: position.x, y: position.y,
+      ...(data.mcpTools?.length ? {mcpTools:data.mcpTools.map(({serverId,name})=>({serverId,name}))} : {}),
       ...(data.modelId ? {modelId:data.modelId} : {}),
     })),
     edges: edges.map(({ source, target, sourceHandle }) =>
@@ -72,4 +91,11 @@ export function writeFlow(name: string, nodes: Card[], edges: Edge[]): Workflow 
 
 export function usesModel(flow: Workflow, defaultMode: string) {
   return flow.nodes.some(n => n.type === 'AGENT' && (n.modelId || defaultMode === 'openai'))
+}
+
+export function mcpNotice(flow:Workflow, servers:{id:string; name:string}[]) {
+  const labels = new Map(servers.map(s => [s.id, s.name]))
+  const names = flow.nodes.flatMap(n => n.mcpTools?.map(t =>
+    n.label+' → '+(labels.get(t.serverId) ?? t.serverId)+' / '+t.name) ?? [])
+  return names.length ? '流程已授权 MCP 工具（'+[...new Set(names)].join('、')+'），模型可能向服务发送参数并执行操作。' : ''
 }

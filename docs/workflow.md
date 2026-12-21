@@ -81,6 +81,34 @@
 
 [迁移 V3](../backend/bootstart/src/main/resources/db/migration/V3__model_profiles.sql) 新增模型配置表和版本引用表。模型配置可修改，工作流快照仅固定引用 ID。每次运行时解析全部智能体节点，缺失或停用的引用会导致请求失败。试运行和对话轨迹的 `steps[].model` 记录调用时的显示名称和模型标识。旧轨迹可能没有该字段。`GET /api/runtime` 返回系统默认模式，节点可覆盖默认配置。
 
+## MCP 服务与工具引用
+
+[迁移 V4](../backend/bootstart/src/main/resources/db/migration/V4__mcp_servers.sql) 新增服务表 `ag_mcp_server` 和工作流版本引用表 `ag_revision_mcp`。管理接口沿用管理员登录和 CSRF 校验。
+
+| 请求 | 用途 |
+| --- | --- |
+| `GET /api/mcp/servers` | 查询全部配置及最近成功获取的 `tools`、`refreshedAt` 和 `version`，不回传凭证 |
+| `POST /api/mcp/servers` | 创建服务，返回 201。前端保存启用的服务后另行请求刷新 |
+| `POST /api/mcp/servers/{id}` | 提交完整配置及 `expectedVersion` 更新服务，也用于启用或停用 |
+| `POST /api/mcp/servers/{id}/refresh` | 向已启用的服务发起初始化并分页获取 `tools/list`，返回最新配置 |
+| `POST /api/mcp/servers/{id}/delete` | 提交 `expectedVersion` 删除未引用的服务 |
+
+配置包括唯一名称 `name`、完整 HTTP(S) 地址 `endpoint`、协议 `transport`（`STREAMABLE_HTTP` 或 `SSE`）、认证方式 `authType`（`NONE`、`BEARER` 或 `X_API_KEY`）、凭证 `token` 和启用状态 `enabled`。地址不接受用户信息、查询参数或片段。编辑时凭证留空沿用原值，仅限地址、协议和认证方式未变。连接或凭证变更会清空缓存。每个服务最多缓存 2000 个工具，包含 `name`、`description` 和 `inputSchema`。刷新失败返回 502，不写入部分结果。版本冲突、名称重复或尝试删除、更换已引用服务的地址或协议返回 409。
+
+仅 `AGENT` 节点可通过 `mcpTools` 指定最多 128 个不同的服务 ID 与工具名组合。旧工作流未指定时默认为空。示例中的 UUID 需要替换为本库的服务 ID。
+
+```json
+{
+  "id": "review", "type": "AGENT", "label": "故障研判", "value": "查询台账后研判故障", "x": 0, "y": 180,
+  "mcpTools": [
+    {"serverId": "00000000-0000-4000-8000-000000000002", "name": "device_info"},
+    {"serverId": "00000000-0000-4000-8000-000000000003", "name": "ticket_search"}
+  ]
+}
+```
+
+校验依据数据库中的启用状态和工具清单，无须访问远程服务。快照只固定工具引用，后续刷新同名工具的说明和参数定义会影响下一次运行。每次执行智能体时单独注册允许的工具，遇到同名工具会为模型生成不同的函数名，实际调用时按绑定的服务和原名发起 `tools/call`。节点完成后，试运行和对话轨迹的 `steps[].toolCalls` 记录 `server`、`tool`、`status`（`SUCCEEDED` 或 `FAILED`）和 `elapsedMs`。工具调用记录不保存原始参数、响应体或凭证。模型生成的回答可能包含工具返回的信息。
+
 ## 结构与语义
 
 工作流包含 `version`（整数 1）、`name`、`nodes` 和 `edges`。完整示例见 [example.json](../frontend/src/example.json)。
@@ -105,4 +133,4 @@
 - 导入前会提示确认。不会迁移供应商配置、用户消息模板、变量引用、重试策略或输出映射。请核对提示词、输入和输出后再运行。
 - 遇到其他节点类型将拒绝导入。导出的文件统一使用 Agent Graph v1，不支持直接回写 Admin。
 
-当前使用 Vue 画布和自定义执行契约。工作流版本保存在服务端，未提交草稿留在浏览器。对话和逐轮轨迹持久化，单独的画布试运行不进入对话历史。并行、循环、MCP、人工审批、Durable 恢复和 AG-UI 事件流均未接入。
+当前使用 Vue 画布和自定义执行契约。工作流版本保存在服务端，未提交草稿留在浏览器。对话和逐轮轨迹持久化，单独的画布试运行不进入对话历史。并行、循环、人工审批、Durable 恢复和 AG-UI 事件流均未接入。

@@ -128,6 +128,7 @@ class WorkflowCatalog {
         var row = new WorkflowRevision(head, mapper.writeValueAsString(flow), description, source);
         for (var node : flow.nodes()) {
             if (node.modelId() != null) row.modelIds.add(node.modelId());
+            for (var ref : node.mcpTools()) row.mcpServerIds.add(ref.serverId());
         }
         return snapshot(revisions.save(row));
     }

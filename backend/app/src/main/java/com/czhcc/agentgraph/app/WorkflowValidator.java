@@ -26,6 +26,13 @@ final class WorkflowValidator {
             require(nodes.putIfAbsent(n.id(), n) == null, "节点 ID 重复：" + n.id());
             require(n.type() != null && present(n.label(), 48), "节点类型或名称无效：" + n.id());
             require(n.modelId() == null || n.type() == Type.AGENT, "仅智能体节点可以指定模型");
+            require(n.mcpTools().isEmpty() || n.type() == Type.AGENT, "仅智能体节点可以使用 MCP 工具");
+            require(n.mcpTools().size() <= 128, "单个智能体最多可选择 128 个工具");
+            var unique = new HashSet<ToolRef>();
+            for (var tool : n.mcpTools()) {
+                require(tool != null && tool.serverId() != null && present(tool.name(), 256) && unique.add(tool),
+                        "MCP 工具引用无效或重复：" + n.label());
+            }
             require(Math.abs(n.x()) <= 100000 && Math.abs(n.y()) <= 100000, "节点坐标无效");
             routes.put(n.id(), new LinkedHashMap<>());
             switch (n.type()) {

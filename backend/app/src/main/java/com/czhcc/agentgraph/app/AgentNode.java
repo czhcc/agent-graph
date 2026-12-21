@@ -19,13 +19,15 @@ final class AgentNode {
     private final Model model;
     private final String mode;
     private final ModelCatalog catalog;
+    private final McpCatalog mcp;
 
     @org.springframework.beans.factory.annotation.Autowired
-    AgentNode(ModelCatalog catalog, @Value("${agent.mode:demo}") String mode,
+    AgentNode(ModelCatalog catalog, McpCatalog mcp, @Value("${agent.mode:demo}") String mode,
               @Value("${agent.base-url:https://api.openai.com/v1}") String url,
               @Value("${agent.api-key:}") String key,
               @Value("${agent.model:}") String modelName) {
         this.catalog = catalog;
+        this.mcp = mcp;
         this.mode = mode;
         model = switch (mode) {
             case "demo" -> new DemoModel();
@@ -41,30 +43,33 @@ final class AgentNode {
     }
 
     AgentNode(String mode, String url, String key, String modelName) {
-        this(null, mode, url, key, modelName);
+        this(null, null, mode, url, key, modelName);
     }
 
-    record Bindings(Map<String, ModelCatalog.Selection> byNode, String mode) {}
+    record Bindings(Map<String, ModelCatalog.Selection> byNode, String mode,
+                    Map<String, List<McpCatalog.Grant>> grants) {}
 
     // Share a selection within this run only. Later edits take effect on the next invocation.
     Bindings bind(Workflow flow) {
         var byNode = new HashMap<String, ModelCatalog.Selection>();
         var byId = new HashMap<UUID, ModelCatalog.Selection>();
+        var grants = new HashMap<String, List<McpCatalog.Grant>>();
         String effective = mode;
         for (var node : flow.nodes()) {
             if (node.type() != Workflow.Type.AGENT) continue;
-            if (node.modelId() == null) {
-                byNode.put(node.id(), new ModelCatalog.Selection("系统默认 · " + model.getModelName(), model));
-            } else {
-                effective = "openai";
-                try {
+            try {
+                if (!node.mcpTools().isEmpty()) grants.put(node.id(), mcp.grants(node.mcpTools()));
+                if (node.modelId() == null) {
+                    byNode.put(node.id(), new ModelCatalog.Selection("系统默认 · " + model.getModelName(), model));
+                } else {
+                    effective = "openai";
                     byNode.put(node.id(), byId.computeIfAbsent(node.modelId(), catalog::resolve));
-                } catch (IllegalArgumentException ex) {
-                    throw new IllegalArgumentException("节点“" + node.label() + "”：" + ex.getMessage());
                 }
+            } catch (IllegalArgumentException ex) {
+                throw new IllegalArgumentException("节点“" + node.label() + "”：" + ex.getMessage());
             }
         }
-        return new Bindings(Map.copyOf(byNode), effective);
+        return new Bindings(Map.copyOf(byNode), effective, Map.copyOf(grants));
     }
 
     String mode() { return mode; }
@@ -72,9 +77,15 @@ final class AgentNode {
     record Exchange(String question, String answer) {}
 
     String execute(Model selected, String prompt, String input, String session, List<Exchange> history) {
+        return execute(selected, prompt, input, session, history, List.of(), List.of());
+    }
+
+    String execute(Model selected, String prompt, String input, String session, List<Exchange> history,
+                   List<McpCatalog.Grant> grants, List<McpTools.Call> calls) {
         var context = RuntimeContext.builder().sessionId(session).userId("local").build();
-        try (var agent = ReActAgent.builder().name("worker").sysPrompt(prompt)
-                .model(selected).maxIters(2).build()) {
+        try (var tools = new McpTools(grants, calls);
+             var agent = ReActAgent.builder().name("worker").sysPrompt(prompt)
+                .model(selected).toolkit(tools.toolkit()).maxIters(grants.isEmpty() ? 2 : 6).build()) {
             var messages = new ArrayList<Msg>();
             for (var past : history) {
                 messages.add(Msg.builderForRole(MsgRole.USER).name("user").textContent(past.question()).build());

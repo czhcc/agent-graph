@@ -50,3 +50,20 @@ test('only agent nodes can carry a model UUID, no profile credentials are export
   data.nodes[2].modelId = 'unknown'
   assert.throws(() => readFlow(JSON.stringify(data)), /模型引用/)
 })
+
+test('agent MCP tool grants round trip by server and name without service details', () => {
+  const flow = JSON.parse(json)
+  const refs = ['1','2'].map(n=>({serverId:'00000000-0000-0000-0000-00000000000'+n, name:'lookup'}))
+  const agent = flow.nodes[2]
+  agent.mcpTools = refs.map(t=>({...t,token:'dummy',endpoint:'http://localhost'}))
+  const editor = readFlow(JSON.stringify(flow))
+  assert.deepEqual(editor.nodes[2].data.mcpTools,refs)
+  assert.deepEqual(writeFlow(editor.name,editor.nodes,editor.edges).nodes[2].mcpTools,refs)
+  agent.mcpTools = [refs[0],refs[0]]
+  assert.throws(()=>readFlow(JSON.stringify(flow)), /重复/)
+  agent.mcpTools = [{serverId:'invalid',name:'lookup'}]
+  assert.throws(()=>readFlow(JSON.stringify(flow)), /引用无效/)
+  agent.mcpTools = []
+  flow.nodes[0].mcpTools = refs
+  assert.throws(()=>readFlow(JSON.stringify(flow)), /配置无效/)
+})
