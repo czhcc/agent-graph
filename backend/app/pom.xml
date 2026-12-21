@@ -11,6 +11,10 @@
   <artifactId>app</artifactId>
 
   <dependencies>
+    <dependency>
+      <groupId>org.yaml</groupId>
+      <artifactId>snakeyaml</artifactId>
+    </dependency>
     <!-- Match the Java MCP SDK bundled with AgentScope 2.0.5. -->
     <dependency>
       <groupId>io.modelcontextprotocol.sdk</groupId>

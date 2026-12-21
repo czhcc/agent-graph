@@ -23,7 +23,7 @@ final class McpTools implements AutoCloseable {
     private final List<Call> log;
     private final Toolkit toolkit = new Toolkit();
 
-    McpTools(List<McpCatalog.Grant> grants, List<Call> log) {
+    McpTools(List<McpCatalog.Grant> grants, List<Call> log, boolean hasSkills) {
         this.log = log;
         var names = new HashMap<String, Integer>();
         for (var grant : grants) names.merge(grant.tool().name(), 1, Integer::sum);
@@ -32,7 +32,7 @@ final class McpTools implements AutoCloseable {
         for (var grant : grants) {
             String name = grant.tool().name();
             String alias = name;
-            if (names.get(name) > 1 || !name.matches("[A-Za-z0-9_-]{1,64}")) {
+            if ((hasSkills && SkillSession.LOADER.equals(name)) || names.get(name) > 1 || !name.matches("[A-Za-z0-9_-]{1,64}")) {
                 String clean = name.replaceAll("[^A-Za-z0-9_-]", "_");
                 do {
                     String candidate = "mcp_" + (++index) + "_" + clean;

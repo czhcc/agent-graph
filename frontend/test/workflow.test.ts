@@ -67,3 +67,22 @@ test('agent MCP tool grants round trip by server and name without service detail
   flow.nodes[0].mcpTools = refs
   assert.throws(()=>readFlow(JSON.stringify(flow)), /配置无效/)
 })
+
+test('Skill selection is limited to unique agent references, with no embedded files',()=>{
+  const flow = JSON.parse(json)
+  const ids = ['1','2'].map(n=>'00000000-0000-0000-0000-00000000000'+n)
+  const agent = flow.nodes[2]
+  Object.assign(agent,{skillIds:ids,markdown:'must-not-be-exported',resources:{'secret.md':'private'}})
+  const editor=readFlow(JSON.stringify(flow))
+  const result=writeFlow(editor.name,editor.nodes,editor.edges)
+  assert.deepEqual(result.nodes[2].skillIds,ids)
+  assert.ok(!JSON.stringify(result).includes('must-not-be-exported'))
+  assert.ok(!JSON.stringify(result).includes('secret.md'))
+  for (const invalid of [[ids[0],ids[0]],['invalid'],[null],ids[0]]) {
+    agent.skillIds=invalid
+    assert.throws(()=>readFlow(JSON.stringify(flow)),/Skill/)
+  }
+  delete agent.skillIds
+  flow.nodes[0].skillIds=ids
+  assert.throws(()=>readFlow(JSON.stringify(flow)),/Skill/)
+})

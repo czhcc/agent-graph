@@ -200,3 +200,12 @@ footer i { height:12px; border-right:1px solid var(--line); margin:0 5px }
 @media(max-width:1050px) {
   .actions button[title="MCP 服务"] { font-size:0; gap:0 }
 }
+@media(max-width:1550px) {
+  .actions button[title$="JSON"] { font-size:0; gap:0 }
+}
+@media(max-width:1420px) {
+  .actions button[title="工作流库"] { font-size:0; gap:0 }
+}
+@media(max-width:1210px) {
+  .actions button[title="Skill 管理"],.actions button[title="MCP 服务"] { font-size:0; gap:0 }
+}

@@ -3,9 +3,9 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowUp, Bot, ChevronLeft, ChevronRight, CircleCheck, CircleX, Clock3, FileClock,
   ListTree, LoaderCircle, LogOut, MessagesSquare, PanelLeft, Plus, Workflow as Graph, X } from '@lucide/vue'
 import * as api from './api'
-import { usesModel, mcpNotice, type Workflow } from './workflow'
+import { usesModel, accessNotice, type Workflow } from './workflow'
 
-const props = defineProps<{servers:api.McpServer[]; workflow:Workflow; base?:api.Binding; dirty:boolean}>()
+const props = defineProps<{skills:api.Skill[]; servers:api.McpServer[]; workflow:Workflow; base?:api.Binding; dirty:boolean}>()
 const emit = defineEmits<{ saved:[snapshot:api.Snapshot]; open:[snapshot:api.Snapshot]; editor:[]; logout:[] }>()
 const key = 'agent-graph.chat'
 const list = ref<api.Chat[]>([])
@@ -160,7 +160,7 @@ async function submitMessage(text:string) {
 async function send() {
   const text = input.value.trim()
   if (running.value || !text || !ready.value) return
-  if (external.value && !window.confirm(mcpNotice(pinned.value ?? props.workflow,props.servers)+'智能体节点可能将本轮输入、提示词和近期对话发送到配置的模型，确认发送？')) return
+  if (external.value && !window.confirm(accessNotice(pinned.value ?? props.workflow,props.servers,props.skills)+'智能体节点可能将本轮输入、提示词和近期对话发送到配置的模型，确认发送？')) return
   const result = await submitMessage(text)
   stop()
   chat.value = result.chat
@@ -283,6 +283,7 @@ onMounted(() => task(async () => {
           <div class="info">
             <p>{{types[step.type]}} · {{step.id}} · {{status[step.status]}}</p>
             <p v-if="step.model">模型 · {{step.model}}</p>
+            <p v-for="(load,i) in step.skillLoads" :key="'skill-'+i">Skill · {{load.name}} v{{load.version+1}} / {{load.path}} · {{load.status==='SUCCEEDED'?'已加载':'失败'}}</p>
             <p v-for="(call,i) in step.toolCalls" :key="i" :class="{failed:call.status==='FAILED'}">
               MCP · {{call.server}} / {{call.tool}} · {{call.status==='SUCCEEDED'?'成功':'失败'}} · {{call.elapsedMs}} ms
             </p>

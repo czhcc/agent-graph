@@ -22,9 +22,12 @@ export async function logout() {
 
 
 async function request<T>(path: string, data?: unknown): Promise<T> {
-  const res = await fetch('/api/' + path, data === undefined ? {} : {
+  const res = await fetch('/api/' + path, data === undefined ? {} : data instanceof FormData ? {
+    method:'POST', headers:{'X-CSRF-TOKEN':csrf}, body:data,
+  } : {
     method: 'POST', headers: { 'X-CSRF-TOKEN':csrf, 'Content-Type': 'application/json' }, body: JSON.stringify(data),
   })
+  if (res.status === 413) throw new Error('上传过大，每次导入合计不超过 1 MiB')
   if (res.status === 401 || res.status === 403) {
     window.dispatchEvent(new Event('session-expired'))
     throw new Error('登录已过期')
@@ -103,3 +106,17 @@ export const saveMcp = (data:McpEdit,id?:string) =>
 export const refreshMcp = (id:string) => request<McpServer>(`mcp/servers/${id}/refresh`,{})
 export const deleteMcp = (server:McpServer) =>
   request<{deleted:boolean}>(`mcp/servers/${server.id}/delete`,{expectedVersion:server.version})
+
+export type Skill = {id:string; name:string; description:string; enabled:boolean; resourceCount:number; version:number}
+export type SkillEdit = {markdown:string; resources:Record<string,string>; enabled:boolean; expectedVersion?:number}
+export const skills = () => request<Skill[]>('skills')
+export const skillDetail = (id:string) =>
+  request<{skill:Skill; markdown:string; resources:Record<string,string>}>('skills/'+id)
+export const saveSkill = (data:SkillEdit,id?:string) => request<Skill>(id ? 'skills/'+id : 'skills',data)
+export const enableSkill = (s:Skill) => request<Skill>('skills/'+s.id+'/enabled',{expectedVersion:s.version,enabled:!s.enabled})
+export const deleteSkill = (s:Skill) => request<{deleted:boolean}>('skills/'+s.id+'/delete',{expectedVersion:s.version})
+export function importSkills(files:File[]) {
+  const form = new FormData()
+  for (const file of files) form.append('files',file)
+  return request<Skill[]>('skills/import',form)
+}

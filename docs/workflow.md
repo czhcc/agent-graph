@@ -109,6 +109,33 @@
 
 校验依据数据库中的启用状态和工具清单，无须访问远程服务。快照只固定工具引用，后续刷新同名工具的说明和参数定义会影响下一次运行。每次执行智能体时单独注册允许的工具，遇到同名工具会为模型生成不同的函数名，实际调用时按绑定的服务和原名发起 `tools/call`。节点完成后，试运行和对话轨迹的 `steps[].toolCalls` 记录 `server`、`tool`、`status`（`SUCCEEDED` 或 `FAILED`）和 `elapsedMs`。工具调用记录不保存原始参数、响应体或凭证。模型生成的回答可能包含工具返回的信息。
 
+## Skill 管理与节点引用
+
+[迁移 V5](../backend/bootstart/src/main/resources/db/migration/V5__skills.sql) 新增 `ag_skill` 和 `ag_revision_skill`，管理接口沿用管理员登录和 CSRF 校验。
+
+| 请求 | 用途 |
+| --- | --- |
+| `GET /api/skills` | 列出摘要，包含 `id`、`name`、`description`、`enabled`、`resourceCount`、`version` |
+| `GET /api/skills/{id}` | 查询 `skill` 摘要、完整 `markdown` 和相对路径到文本的 `resources` 映射 |
+| `POST /api/skills` | 提交 `markdown`、`enabled` 及可选的 `resources`，返回 201 |
+| `POST /api/skills/import` | multipart/form-data，重复提交字段 `files`。批量创建并启用，返回 201 和摘要列表 |
+| `POST /api/skills/{id}` | 提交完整 Markdown、启用状态和 `expectedVersion`。省略资源映射保留原文件，提供映射则整体替换 |
+| `POST /api/skills/{id}/enabled` | 提交 `expectedVersion`、`enabled` 切换状态 |
+| `POST /api/skills/{id}/delete` | 提交 `expectedVersion` 删除未引用的 Skill |
+
+导入支持独立的 `.md` 或 ZIP。ZIP 根目录可直接放 `SKILL.md`，也可包含多个同级或独立的 Skill 目录，不允许 Skill 目录相互嵌套。仅支持 UTF-8 文本，参考文件路径不能包含上级目录或隐藏文件。每次最多 20 个上传文件、20 个 Skill、256 个 ZIP 条目，单个文本文件最多 128 KiB，解压后合计不超过 1 MiB。每个 Skill 最多 64 个参考文件。名称由 1 至 64 位文字、数字、短横线或下划线组成，开头为文字或数字。用途最长 1024 字符。任何文件无效或重名都会整批回滚。名称冲突、版本过期或尝试删除已引用项返回 409。
+
+`AGENT` 节点可选 `skillIds`，最多 32 个不重复的 UUID，旧工作流缺省为空。下面示例中的 ID 需替换为本库实际 ID。
+
+```json
+{
+  "id": "review", "type": "AGENT", "label": "故障研判", "value": "按故障研判指南评估影响", "x": 0, "y": 180,
+  "skillIds": ["00000000-0000-4000-8000-000000000004"]
+}
+```
+
+服务端在校验、保存、运行和续聊前检查授权引用。运行时为每个智能体单独创建 AgentScope `SkillBox`。只注册被授权的 Skill，不启用动态技能库和代码执行。即使文件声明了额外的工具权限，实际 MCP 授权仍取决于该节点的 `mcpTools`。已授权 Skill 的加载记录保存在 `steps[].skillLoads`，字段为 `name`、`version`、`path` 和 `status`。配置版本从 0 起算，界面显示为 v1、v2 等。工作流保存引用，Skill 修改后不保留可回滚的正文副本。
+
 ## 结构与语义
 
 工作流包含 `version`（整数 1）、`name`、`nodes` 和 `edges`。完整示例见 [example.json](../frontend/src/example.json)。

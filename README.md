@@ -114,6 +114,21 @@ API Key 仅写入后端，在数据库中使用 AES-GCM 加密保存。编辑时
 
 **授权范围**　每次执行时，AgentScope 只会向模型提供该节点已勾选的工具。模型可能向服务发送业务参数，工具返回的数据也可能进入模型上下文和最终回答。仅接入可信服务，优先使用 HTTPS 和最小权限凭证。勾选写入类工具前请确认允许模型执行对应操作，当前没有逐次调用审批。凭证沿用模型配置的 AES-GCM 主密钥，备份方法见上文。详见 [MCP 接口与工作流字段](docs/workflow.md#mcp-服务与工具引用)。
 
+## Skill 管理与节点授权
+
+![Skill 管理](docs/skills.png)
+
+1. 在顶部「Skill 管理」中点击「导入 Skill」，可以多选 Markdown、ZIP，或直接「新建 Skill」。可用仓库里的 [故障研判 SKILL.md](docs/examples/device-diagnosis/SKILL.md) 试用。Markdown 须以 YAML 头部声明唯一名称 `name` 和用途 `description`，随后填写操作说明。
+2. 点击「编辑」可修改正文和说明。ZIP 中的每个 Skill 目录各有一份 `SKILL.md`，可包含 `references/guide.md` 等 UTF-8 文本。在编辑器的文件下拉框中可以切换参考文件。正文需写明何时读取哪个相对路径。
+3. 在画布选中「故障研判」智能体，选择支持工具调用的模型，勾选 `device-diagnosis`。可以同时选择多个 Skill。用「广州 3 号机组停机，请按 device-diagnosis 研判」试运行，或保存版本后发起对话。展开节点可查看实际加载的 Skill、版本、文件和结果。
+4. 每次执行只向模型提供当前节点已授权的 Skill 摘要。模型通过 AgentScope 的 `load_skill_through_path` 按需读取正文和参考文件。勾选后不保证每次都会加载，默认演示模型只回显输入。Skill 不会自动获得 MCP 工具权限，需在节点中单独勾选。
+
+![按智能体选择 Skill](docs/node-skills.png)
+
+工作流版本和导出文件只保存 Skill ID。编辑同一个 Skill 会影响下一次运行，包括旧版本流程和已有会话的下一轮。若希望保留原行为，可用新名称创建另一份 Skill 并保存新流程版本。被任一版本引用的 Skill 不可删除，停用后会阻止相关流程运行。跨库导入流程后请重新选择目标库中的 Skill。
+
+仅导入可信内容。正文和文本资源以明文保存在数据库，授权后模型可能读取其中的内容。不要在文件中放入密钥。系统不执行包内脚本，不读取服务端本地文件。导入限额和接口见 [Skill 接口说明](docs/workflow.md#skill-管理与节点引用)。
+
 ## 代码结构
 
 | 目录 | 实现 |
@@ -135,6 +150,8 @@ flowchart TD
     E --> F["条件与模板节点"]
     E --> G["AgentNode"]
     G --> H["AgentScope ReActAgent"]
+    H --> K["按需读取 Skill 和参考文件"]
+    K --> H
     H --> J["节点已授权的 MCP 工具"]
     J --> H
     H --> I["结果与逐节点轨迹"]
@@ -163,11 +180,11 @@ npm test
 npm run build
 ```
 
-后端集成测试使用独立的内存 H2。浏览器测试要求前后端按上述方式运行，并使用演示模式及默认测试口令。浏览器测试会创建工作流、会话和本地模拟模型及 MCP 服务配置，建议将后端的 `AGENT_GRAPH_H2_PATH` 指向临时文件，或使用独立的 PostgreSQL 测试库，并为测试单独设置 `AGENT_GRAPH_MODEL_KEY_FILE`。进入 frontend 后执行以下命令。也可设置 `CHROMIUM_PATH` 指向现有 Chromium 可执行文件，跳过安装步骤。
+后端集成测试使用独立的内存 H2。浏览器测试要求前后端按上述方式运行，并使用演示模式及默认测试口令。浏览器测试会创建工作流、会话和Skill、本地模拟模型及 MCP 服务配置，建议将后端的 `AGENT_GRAPH_H2_PATH` 指向临时文件，或使用独立的 PostgreSQL 测试库，并为测试单独设置 `AGENT_GRAPH_MODEL_KEY_FILE`。进入 frontend 后执行以下命令。也可设置 `CHROMIUM_PATH` 指向现有 Chromium 可执行文件，跳过安装步骤。
 
 ```sh
 npx playwright install chromium
 npm run e2e
 ```
 
-后端测试包含本地 HTTP 模拟服务，检查 OpenAI 兼容请求路径、提示词和响应解析。浏览器测试会在本机启动两个 MCP 测试服务和一个兼容模型端点，覆盖分页发现、同名工具路由、按节点授权、对话调试和工具失效。测试不访问真实模型或外部 MCP 服务。
+后端测试包含本地 HTTP 模拟服务，检查 OpenAI 兼容请求路径、提示词和响应解析。浏览器测试会在本机启动两个 MCP 测试服务和一个兼容模型端点，覆盖分页发现、同名工具路由、按节点授权、Skill 导入编辑与隔离、对话调试和工具失效。测试不访问真实模型或外部 MCP 服务。
