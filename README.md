@@ -23,12 +23,33 @@ npm ci
 npm run dev
 ```
 
-打开 [本地画布](http://127.0.0.1:5173)。开发服务器把 `/api` 转发到 `127.0.0.1:8080`。默认使用离线演示模型，首次运行不需要数据库或 API Key。
+打开 [本地画布](http://127.0.0.1:5173)。开发服务器把 `/api` 转发到 `127.0.0.1:8080`。默认使用文件型 H2 和离线演示模型。首次运行无需安装数据库或配置 API Key。
 
 1. 点击「校验」确认工作流可以编译，再点「运行」。默认输入包含“停机”，经过故障研判节点。演示模型回显输入，不执行真实语义研判。
 2. 在「试运行」把输入改为“广州 3 号机组异响”，再次运行。结果应为“待排查 · 广州 3 号机组异响”。展开执行轨迹可查看每步输出和耗时。
 3. 修改判断关键词或文本模板。从节点底部拖到下一节点顶部即可连线，重连会替换该输出端口的原路径。选中连线或节点后按 Delete 删除。
-4. 浏览器 localStorage 自动保存一个草稿，包括提示词。使用「导出」保留多个 JSON 版本。导入、新建和恢复示例会替换当前草稿。
+4. 点击「保存版本」，输入可选的版本说明，确认后得到 V1。在「工作流库」可以重新打开已保存的工作流。浏览器仍通过 localStorage 自动保存一个草稿，旧版草稿可直接打开并首次保存。
+
+## 工作流版本
+
+- 每次保存都在服务端校验并编译工作流，无需调用模型。名称、节点参数、位置或连线有变化时新增版本。勾选「另存为新工作流」可从 V1 开始独立编辑。
+- 点击画布上方的版本号查看历史和 JSON 快照。假设当前是 V2，恢复 V1 会创建 V3，V1 和 V2 都保留。归档会将工作流移至「已归档」，可随时移回。
+- 多人基于同一版本修改时，第一次保存成功后，其他提交会收到冲突提示。当前草稿会保留，可以先导出、另存为新工作流或重新打开最新版。
+- 「导出」只包含当前画布。导入、新建和恢复示例都会解除原版本关联。提示词会以明文保存在浏览器和已保存的快照中，不要放入密钥。试运行输入、输出、执行轨迹和模型会话不写入版本库。
+
+## 数据库配置
+
+默认 H2 文件位于启动用户的 `~/.agent-graph/workflows.mv.db`，重启后保留。可设置 `AGENT_GRAPH_H2_PATH` 指向其他绝对路径，省略 `.mv.db` 后缀。单机使用时只启动一个后端进程访问同一文件。
+
+切换 PostgreSQL 时，先创建空数据库 `agent_graph`，为应用账号授予目标 schema 的建表和读写权限。通过运行环境注入 `AGENT_GRAPH_PG_PASSWORD`，在后端启动配置中设置以下变量，再按原方式启动。
+
+```properties
+SPRING_PROFILES_ACTIVE=postgres
+AGENT_GRAPH_PG_URL=jdbc:postgresql://127.0.0.1:5432/agent_graph
+AGENT_GRAPH_PG_USER=agent_graph
+```
+
+两种数据库使用相同的 [Flyway 迁移脚本](backend/bootstart/src/main/resources/db/migration)。启动时 Flyway 自动建表和升级，Hibernate 校验表结构。切换数据库不会自动搬迁数据。单个流程可通过 JSON 导出后重新导入，历史留在原库。
 
 ## 模型配置
 
@@ -49,8 +70,8 @@ npm run dev
 | --- | --- |
 | [backend](backend/pom.xml) | Maven 父工程，聚合三个模块并管理依赖版本 |
 | [backend/common](backend/common) | 工作流、节点和连线的数据结构，仅依赖 JDK 21 |
-| [backend/app](backend/app) | REST 接口、工作流校验、SAA Graph Core 2.1.0.1 编排和 AgentScope Java 2.0.5 节点 |
-| [backend/bootstart](backend/bootstart) | Spring Boot 4.2.0 启动类、应用配置和可执行 JAR |
+| [backend/app](backend/app) | REST 接口、JPA 存储、版本管理、工作流校验、SAA Graph Core 2.1.0.1 编排和 AgentScope Java 2.0.5 节点 |
+| [backend/bootstart](backend/bootstart) | Spring Boot 4.2.0 启动类、数据源配置、Flyway 迁移和可执行 JAR |
 | [frontend](frontend) | Vue 3、TypeScript、Vue Flow、Vite |
 | [示例工作流](frontend/src/example.json) | 前后端测试共用的 Agent Graph v1 数据 |
 | [工作流契约](docs/workflow.md) | 节点与分支语义、API、Admin 迁移范围 |
@@ -90,7 +111,7 @@ npm test
 npm run build
 ```
 
-浏览器测试要求前后端按上述方式运行，并使用演示模式。进入 frontend 后执行以下命令。也可设置 `CHROMIUM_PATH` 指向现有 Chromium 可执行文件，跳过安装步骤。
+后端集成测试使用独立的内存 H2。浏览器测试要求前后端按上述方式运行，并使用演示模式。浏览器测试会创建工作流，建议将后端的 `AGENT_GRAPH_H2_PATH` 指向临时文件，或使用独立的 PostgreSQL 测试库。进入 frontend 后执行以下命令。也可设置 `CHROMIUM_PATH` 指向现有 Chromium 可执行文件，跳过安装步骤。
 
 ```sh
 npx playwright install chromium

@@ -4,7 +4,7 @@ export const kinds = ['START', 'AGENT', 'CONDITION', 'TEMPLATE', 'END'] as const
 export type Kind = typeof kinds[number]
 export type Data = { kind: Kind; label: string; value: string }
 export type Card = Node<Data, 'card'>
-export type Link = { source: string; target: string; branch?: string }
+export type Link = { source: string; target: string; branch?: string | null }
 export type Workflow = {
   version: 1
   name: string
@@ -37,15 +37,15 @@ export function readFlow(raw: string) {
   const ids = new Set<string>()
   const nodes = data.nodes.map(({ id, type, label, value, x, y }): Card => {
     if (typeof id !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_-]{0,47}$/.test(id) || ids.has(id)
-      || !kinds.includes(type) || typeof label !== 'string' || typeof value !== 'string'
+      || !kinds.includes(type) || typeof label !== 'string' || (typeof value !== 'string' && !((type==='START' || type==='END') && value == null))
       || !Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x)>100000 || Math.abs(y)>100000) {
       throw new Error('节点数据无效或 ID 重复')
     }
     ids.add(id)
-    return { id, type: 'card', position: { x, y }, data: { kind: type, label, value } }
+    return { id, type: 'card', position: { x, y }, data: { kind: type, label, value: value ?? '' } }
   })
   const edges = data.edges.map(edge => {
-    if (!ids.has(edge.source) || !ids.has(edge.target) || ![undefined, '', 'yes', 'no'].includes(edge.branch)) {
+    if (!ids.has(edge.source) || !ids.has(edge.target) || ![undefined, null, '', 'yes', 'no'].includes(edge.branch)) {
       throw new Error('连线数据无效')
     }
     return connection(edge)

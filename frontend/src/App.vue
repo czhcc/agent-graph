@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { Background, Handle, Position, VueFlow, setupVueFlow, type Connection, type Edge } from '@xyflow/vue'
-import { Bot, Check, CircleCheck, CircleStop, Download, FileText, GitBranch, GripVertical,
+import { Bot, Check, FolderOpen, Save, History, CircleCheck, CircleStop, Download, FileText, GitBranch, GripVertical,
   LayoutGrid, ListChecks, Maximize, Minus, Pencil, Play, Plus, RotateCcw, SlidersHorizontal,
   SquareTerminal, Trash2, Upload, Workflow as GraphLogo, Zap } from '@lucide/vue'
 import { connection, kinds, readFlow, writeFlow, type Card, type Kind, type Result } from './workflow'
 import { migrateAdmin } from './admin'
 import * as api from './api'
+import VersionPanel from './VersionPanel.vue'
 import sample from './example.json'
 
 const catalog = {
@@ -21,8 +22,19 @@ const example = JSON.stringify(sample)
 const message = ref('')
 const failure = ref(false)
 function notice(text: string, error = false) { message.value = text; failure.value = error }
+const base = ref<api.Binding>()
+const versionPanel = ref<'library'|'history'|'save'>()
 function restore() {
-  try { return readFlow(localStorage.getItem(storageKey) ?? example) }
+  try {
+    const raw = localStorage.getItem(storageKey) ?? example
+    const data = JSON.parse(raw)
+    if (!data.workflow) return readFlow(raw) // Original local-only format.
+    const view = readFlow(JSON.stringify(data.workflow))
+    if (typeof data.base?.id === 'string' && /^[a-f0-9-]{36}$/.test(data.base.id)
+      && Number.isInteger(data.base.revision) && data.base.revision > 0
+      && typeof data.base.baseline === 'string') base.value = data.base
+    return view
+  }
   catch { notice('本地草稿无法读取，已载入示例', true); return readFlow(example) }
 }
 const draft = restore()
@@ -60,8 +72,12 @@ const saved = ref(true)
 const editKey = computed(() => JSON.stringify([flow.value.nodes.map(n => [n.id,n.label,n.value,n.type]),
   flow.value.edges, input.value]))
 watch(editKey, () => { result.value = undefined; message.value = '' })
-watch(json, raw => {
-  try { localStorage.setItem(storageKey, raw); saved.value = true }
+const dirty = computed(() => base.value ? json.value !== base.value.baseline : json.value !== example)
+watch([json, base], () => {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify({ workflow: flow.value, base: base.value }))
+    saved.value = true
+  }
   catch { saved.value = false }
 })
 onMounted(async () => {
@@ -106,6 +122,18 @@ function removeNode() {
 function replace(raw: string, warning = '') {
   const incoming = readFlow(raw)
   if (!window.confirm(warning + '将替换当前画布，继续前可先取消并导出草稿。')) return
+  base.value = undefined
+  applyCanvas(incoming)
+}
+function bind(snapshot: api.Snapshot, loadCanvas: boolean) {
+  const incoming = readFlow(JSON.stringify(snapshot.workflow))
+  if (loadCanvas) applyCanvas(incoming)
+  base.value = { id: snapshot.id, revision: snapshot.revision,
+    baseline: JSON.stringify(writeFlow(incoming.name, incoming.nodes, incoming.edges)) }
+  versionPanel.value = undefined
+  nextTick(() => notice((loadCanvas ? '已打开 V' : '已保存 V') + snapshot.revision))
+}
+function applyCanvas(incoming: ReturnType<typeof readFlow>) {
   nodes.value = incoming.nodes
   edges.value = incoming.edges
   name.value = incoming.name
@@ -175,8 +203,14 @@ async function submit(run: boolean) {
     <div class="logo"><GraphLogo :size="23" /></div><strong>Agent Graph</strong>
     <span class="divider"></span>
     <label class="name"><input v-model="name" maxlength="80" aria-label="工作流名称" /><Pencil :size="14" /></label>
-    <span class="save"><Check :size="14" v-if="saved"/>{{ saved ? '本地草稿' : '未保存，请导出' }}</span>
+    <span class="save" v-if="!saved">本地保存失败，请导出</span>
+    <span class="save" v-else-if="!base"><Check :size="14"/>本地草稿</span>
+    <button v-if="base" class="history" title="版本历史" @click="versionPanel='history'" :disabled="busy">
+      <History/> V{{base.revision}}{{dirty ? ' · 已修改' : ''}}
+    </button>
     <div class="actions">
+      <button title="工作流库" @click="versionPanel='library'" :disabled="busy"><FolderOpen/>工作流库</button>
+      <button class="save-version" title="保存版本" @click="versionPanel='save'" :disabled="busy"><Save/>保存版本</button>
       <input hidden type="file" accept=".json" ref="file" @change="importFile" />
       <button title="导入 JSON" @click="file?.click()" :disabled="busy"><Upload/>导入</button>
       <button title="导出 JSON" @click="download"><Download/>导出</button>
@@ -184,6 +218,9 @@ async function submit(run: boolean) {
       <button class="primary" @click="submit(true)" :disabled="busy"><Play/>{{busy ? '请稍候' : '运行'}}</button>
     </div>
   </header>
+  <VersionPanel v-if="versionPanel" :view="versionPanel" :workflow="flow" :base="base" :dirty="dirty"
+    @close="versionPanel=undefined" @loaded="bind($event, true)" @saved="bind($event, false)"
+    @archived="id => { if (base?.id === id) base = undefined }"/>
   <main>
     <aside class="library">
       <h2><LayoutGrid/>节点库<button class="new" title="新建工作流" @click="createWorkflow" :disabled="busy"><Plus/>新建</button></h2>
@@ -205,7 +242,7 @@ async function submit(run: boolean) {
     <section class="canvas" ref="canvas" @dragover.prevent
       @drop.prevent="insert($event.dataTransfer?.getData('text/plain') as Kind, $event)">
       <VueFlow v-model:nodes="nodes" v-model:edges="edges" fit-view :fit-view-options="fitOptions"
-        :min-zoom="0.15" :max-zoom="2" :delete-key-code="['Delete','Backspace']"
+        :min-zoom="0.15" :max-zoom="2" :delete-key-code="versionPanel ? null : ['Delete','Backspace']"
         @connect="connect" @node-click="select($event.node.id)" @pane-click="focusId=''">
         <Background :gap="20" :size="1.1" color="#c8d0dc"/>
         <template #node-card="{id,data}">

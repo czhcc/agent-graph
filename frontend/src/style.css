@@ -135,3 +135,27 @@ footer i { height:12px; border-right:1px solid var(--line); margin:0 5px }
 }
 .new { margin-left:auto; font-size:12px; color:var(--teal); padding:3px 5px; gap:3px }
 .new svg { width:14px; height:14px }
+.history,.actions .save-version { color:var(--teal); background:var(--soft); font-weight:600 }
+.history { font-size:12px; padding:6px 9px }
+.actions .save-version:hover,.history:hover:not(:disabled) { background:#cbeee5 }
+@media(max-width:1140px) {
+  header { padding:0 12px; gap:7px }
+  .actions button { padding:8px; gap:5px }
+  .name input { width:120px }
+  .actions { gap:2px }
+  .save { display:none }
+}
+@media(max-width:980px) {
+  header strong,.divider { display:none }
+  .actions button[title$="JSON"] { font-size:0; gap:0 }
+}
+@media(max-width:760px) {
+  #app { grid-template-rows:auto minmax(0,1fr) 32px }
+  header { flex-wrap:wrap; padding:8px 12px }
+  .actions { width:100%; justify-content:space-between }
+  .actions button { padding:7px; font-size:13px }
+}
+@media(max-width:630px) {
+  #app { grid-template-rows:auto auto 34px }
+  .actions button { padding:7px 4px; font-size:12px; margin:0 }
+}
