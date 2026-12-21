@@ -1,0 +1,14 @@
+.idea/
+.vscode/
+*.iml
+*.log
+.env
+.env.*
+!.env.example
+.DS_Store
+backend/target/
+backend/.agentscope/
+frontend/node_modules/
+frontend/dist/
+frontend/coverage/
+frontend/test-results/
