@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { Background, Handle, Position, VueFlow, setupVueFlow, type Connection, type Edge } from '@xyflow/vue'
-import { LogOut, MessagesSquare, Bot, Check, FolderOpen, Save, History, CircleCheck, CircleStop, Download, FileText, GitBranch, GripVertical,
+import { Cpu, LogOut, MessagesSquare, Bot, Check, FolderOpen, Save, History, CircleCheck, CircleStop, Download, FileText, GitBranch, GripVertical,
   LayoutGrid, ListChecks, Maximize, Minus, Pencil, Play, Plus, RotateCcw, SlidersHorizontal,
   SquareTerminal, Trash2, Upload, Workflow as GraphLogo, Zap } from '@lucide/vue'
-import { connection, kinds, readFlow, writeFlow, type Card, type Kind, type Result } from './workflow'
+import { connection, kinds, readFlow, writeFlow, usesModel, type Card, type Kind, type Result } from './workflow'
 import { migrateAdmin } from './admin'
 import * as api from './api'
+import ModelPanel from './ModelPanel.vue'
 import ChatRoom from './ChatRoom.vue'
 import VersionPanel from './VersionPanel.vue'
 import sample from './example.json'
@@ -31,6 +32,14 @@ const message = ref('')
 const failure = ref(false)
 function notice(text: string, error = false) { message.value = text; failure.value = error }
 const base = ref<api.Binding>()
+const modelPanel = ref(false)
+const models = ref<api.ModelProfile[]>([])
+const lookup = (id?:string) => models.value.find(m => m.id === id)
+function modelLabel(id?:string) {
+  if (!id) return mode.value === 'demo' ? '系统默认 · 本地演示' : '系统默认'
+  const item = lookup(id)
+  return item ? item.name + (item.enabled ? '' : ' · 已停用') : '模型缺失 · 请重新选择'
+}
 const versionPanel = ref<'library'|'history'|'save'>()
 function restore() {
   try {
@@ -53,7 +62,7 @@ const focusId = ref(draft.nodes.find(n => n.data.kind === 'CONDITION')?.id ?? dr
 const active = computed(() => nodes.value.find(n => n.id === focusId.value))
 // Vue Flow can return shallow nodes. Replace the node to invalidate computed
 // snapshots and save a field edit even when the user never drags that node.
-function editable(field: 'label'|'value') {
+function editable(field: 'label'|'value'|'modelId') {
   return computed({
     get: () => active.value?.data[field] ?? '',
     set: (value: string) => {
@@ -62,6 +71,7 @@ function editable(field: 'label'|'value') {
     },
   })
 }
+const nodeModel = editable('modelId')
 const nodeLabel = editable('label')
 const nodeValue = editable('value')
 const panel = ref<'settings'|'test'>('settings')
@@ -77,7 +87,7 @@ const flow = computed(() => writeFlow(name.value, nodes.value, edges.value))
 const json = computed(() => JSON.stringify(flow.value))
 const executed = computed(() => result.value?.steps.map(step => step.id) ?? [])
 const saved = ref(true)
-const editKey = computed(() => JSON.stringify([flow.value.nodes.map(n => [n.id,n.label,n.value,n.type]),
+const editKey = computed(() => JSON.stringify([flow.value.nodes.map(n => [n.id,n.label,n.value,n.type,n.modelId]),
   flow.value.edges, input.value]))
 watch(editKey, () => { result.value = undefined; message.value = '' })
 const dirty = computed(() => base.value ? json.value !== base.value.baseline : json.value !== example)
@@ -89,7 +99,10 @@ watch([json, base], () => {
   catch { saved.value = false }
 })
 onMounted(async () => {
-  try { mode.value = (await api.runtime()).mode }
+  try {
+    mode.value = (await api.runtime()).mode
+    models.value = await api.models()
+  }
   catch { notice('后端未连接，仍可编辑和导出', true) }
 })
 function select(id: string) {
@@ -193,7 +206,7 @@ async function submit(run: boolean) {
       result.value = undefined
       const info = await api.runtime()
       mode.value = info.mode
-      if (mode.value === 'openai' && !window.confirm('工作流可能将节点输入和提示词发送至服务端配置的模型，确认运行？')) return
+      if (usesModel(flow.value,mode.value) && !window.confirm('工作流可能将节点输入和提示词发送至服务端配置的模型，确认运行？')) return
       const response = await api.execute(flow.value, input.value)
       if (key === editKey.value) result.value = response
       else notice('画布已变更，请重新运行')
@@ -222,6 +235,7 @@ async function submit(run: boolean) {
     </button>
     <div class="actions">
       <button title="对话" class="chat-entry" @click="chat=true" :disabled="busy"><MessagesSquare/>对话</button>
+      <button title="模型管理" aria-label="模型管理" @click="modelPanel=true" :disabled="busy"><Cpu/>模型管理</button>
       <button title="工作流库" @click="versionPanel='library'" :disabled="busy"><FolderOpen/>工作流库</button>
       <button class="save-version" title="保存版本" @click="versionPanel='save'" :disabled="busy"><Save/>保存版本</button>
       <input hidden type="file" accept=".json" ref="file" @change="importFile" />
@@ -232,6 +246,8 @@ async function submit(run: boolean) {
       <button title="退出登录" aria-label="退出登录" @click="$emit('logout')"><LogOut/></button>
     </div>
   </header>
+  <ModelPanel v-if="modelPanel" :models="models" @close="modelPanel=false"
+    @updated="models=$event;result=undefined"/>
   <VersionPanel v-if="versionPanel" :view="versionPanel" :workflow="flow" :base="base" :dirty="dirty"
     @close="versionPanel=undefined" @loaded="bind($event, true)" @saved="bind($event, false)"
     @archived="id => { if (base?.id === id) base = undefined }"/>
@@ -256,7 +272,7 @@ async function submit(run: boolean) {
     <section class="canvas" ref="canvas" @dragover.prevent
       @drop.prevent="insert($event.dataTransfer?.getData('text/plain') as Kind, $event)">
       <VueFlow v-model:nodes="nodes" v-model:edges="edges" fit-view :fit-view-options="fitOptions"
-        :min-zoom="0.15" :max-zoom="2" :delete-key-code="versionPanel ? null : ['Delete','Backspace']"
+        :min-zoom="0.15" :max-zoom="2" :delete-key-code="(versionPanel || modelPanel) ? null : ['Delete','Backspace']"
         @connect="connect" @node-click="select($event.node.id)" @pane-click="focusId=''">
         <Background :gap="20" :size="1.1" color="#c8d0dc"/>
         <template #node-card="{id,data}">
@@ -269,7 +285,7 @@ async function submit(run: boolean) {
               <span v-else class="kind">{{catalog[data.kind].title}}</span>
             </div>
             <div class="summary">{{ data.kind==='CONDITION' ? '包含「'+data.value+'」' :
-              data.kind==='TEMPLATE' ? data.value : catalog[data.kind].desc }}</div>
+              data.kind==='TEMPLATE' ? data.value : data.kind==='AGENT' ? modelLabel(data.modelId) : catalog[data.kind].desc }}</div>
             <template v-if="data.kind==='CONDITION'">
               <div class="branches"><span>是</span><span>否</span></div>
               <Handle id="yes" type="source" :position="Position.Bottom" style="left:25%"/>
@@ -307,8 +323,21 @@ async function submit(run: boolean) {
           </div>
         </template>
         <template v-else-if="active.data.kind==='AGENT'">
+          <div class="model-heading">
+            <label for="node-model">大模型</label>
+            <button @click="modelPanel=true" :disabled="busy"><Cpu/>管理模型</button>
+          </div>
+          <select v-model="nodeModel" id="node-model" :disabled="busy">
+            <option value="">{{modelLabel()}}</option>
+            <option v-if="nodeModel && !lookup(nodeModel)" disabled :value="nodeModel">模型缺失 · 请重新选择</option>
+            <option v-for="m in models" :key="m.id" :value="m.id" :disabled="!m.enabled">
+              {{modelLabel(m.id)}} · {{m.modelName}}
+            </option>
+          </select>
+          <p v-if="nodeModel && !lookup(nodeModel)?.enabled" class="model-error">请重新选择可用模型，或在模型管理中启用该配置。</p>
+          <p v-else-if="!nodeModel && mode==='demo'">演示模型仅回显上游文本，不解析提示词。</p>
+          <p v-else>此节点使用 OpenAI 兼容接口。</p>
           <label>系统提示词<textarea v-model="nodeValue" rows="7" maxlength="4000"/></label>
-          <p>使用 AgentScope ReActAgent。演示模型仅回显上游文本，不解析提示词。</p>
         </template>
         <template v-else-if="active.data.kind==='TEMPLATE'">
           <label>文本模板<textarea v-model="nodeValue" rows="6" maxlength="4000"/></label>
@@ -321,7 +350,7 @@ async function submit(run: boolean) {
       <section v-else class="form test">
         <label>运行输入<textarea v-model="input" rows="4" maxlength="8000" :disabled="busy"/></label>
         <button class="primary" @click="submit(true)" :disabled="busy"><Zap/>{{busy?'执行中…':'运行工作流'}}</button>
-        <p v-if="mode==='demo'">本地演示模型只回显输入，不访问外部服务。</p>
+        <p v-if="mode==='demo' && !usesModel(flow,mode)">本地演示模型只回显输入，不访问外部服务。</p>
         <template v-if="result">
           <h3>输出结果</h3>
           <div class="output">{{result.output}}</div>
@@ -329,6 +358,7 @@ async function submit(run: boolean) {
           <details v-for="step in result.steps" :key="step.id">
             <summary><span>{{step.label}} {{step.branch==='yes'?'· 是':step.branch==='no'?'· 否':''}}</span>
               <small>{{step.elapsedMs}} ms</small></summary>
+            <p v-if="step.model">模型 · {{step.model}}</p>
             <p>{{step.output}}</p>
           </details>
           <p class="runid">{{result.runId}}</p>
@@ -336,7 +366,7 @@ async function submit(run: boolean) {
       </section>
     </aside>
   </main>
-  <footer><span :class="{online:mode}"></span>{{mode==='demo'?'本地演示':mode==='openai'?'OpenAI 兼容模型':'后端未连接'}}
+  <footer><span :class="{online:mode}"></span>{{!mode?'后端未连接':usesModel(flow,mode)?'OpenAI 兼容模型':'本地运行'}}
     <i></i>{{nodes.length}} 个节点 · {{edges.length}} 条连线
     <span class="engine">SAA Graph Core &nbsp; / &nbsp; AgentScope 2</span></footer>
   </template>

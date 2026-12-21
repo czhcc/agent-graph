@@ -176,3 +176,18 @@ footer i { height:12px; border-right:1px solid var(--line); margin:0 5px }
   .actions { width:100%; justify-content:space-between; flex-wrap:wrap }
 }
 @media(max-width:630px) { #app { grid-template-rows:auto auto 34px } }
+.model-heading { display:flex; justify-content:space-between; align-items:center; margin-top:18px }
+.model-heading button { font-size:12px; color:var(--teal); padding:5px; gap:4px }
+#node-model { width:100%; padding:9px; border:1px solid #d6dee7; border-radius:8px; background:white; color:inherit; font:inherit; margin-top:5px }
+.form .model-error { color:#b7394b }
+@media(max-width:1400px) {
+  header { padding:0 12px; gap:7px }
+  .actions { gap:3px }
+  .actions button { padding:8px; gap:5px }
+}
+@media(max-width:1230px) {
+  .actions button[title$="JSON"], .actions button[title="模型管理"] { font-size:0; gap:0 }
+}
+@media(max-width:970px) {
+  .actions button[title="工作流库"], .actions button[title="保存版本"] { font-size:0; gap:0 }
+}

@@ -17,7 +17,7 @@ import static com.czhcc.agentgraph.app.WorkflowValidator.require;
 @Service
 final class GraphEngine {
     record Step(String id, String label, Workflow.Type type, String input, String output,
-                String branch, long elapsedMs, String status) {}
+                String branch, long elapsedMs, String status, String model) {}
     record Result(String runId, String mode, String output, List<Step> steps, long elapsedMs) {}
 
     private final AgentNode agent;
@@ -35,15 +35,21 @@ final class GraphEngine {
     }
 
     Result run(Workflow flow, String input, String id, List<AgentNode.Exchange> history, Consumer<Step> observer) {
+        return run(flow, input, id, history, null, observer);
+    }
+
+    Result run(Workflow flow, String input, String id, List<AgentNode.Exchange> history,
+               AgentNode.Bindings bindings, Consumer<Step> observer) {
         require(input != null && !input.isBlank() && input.length() <= 8000, "输入须为 1 至 8000 个字符");
         var run = new Run(id, history, observer);
+        run.bindings = bindings;
         var graph = compile(flow, run);
         try {
             var state = graph.invoke(Map.of("text", (Object) input)).orElseThrow();
             if (!state.<Boolean>value("finished").orElse(false)) {
                 throw new IllegalStateException("未到达结束节点");
             }
-            return new Result(run.id, agent.mode(), state.<String>value("text").orElseThrow(),
+            return new Result(run.id, run.bindings.mode(), state.<String>value("text").orElseThrow(),
                     List.copyOf(run.steps), elapsed(run.started));
         } catch (RuntimeException ex) {
             // Provider exceptions can include HTTP bodies or credentials. Never expose them to clients.
@@ -53,6 +59,7 @@ final class GraphEngine {
 
     private CompiledGraph compile(Workflow flow, Run run) {
         var plan = WorkflowValidator.check(flow);
+        if (run.bindings == null) run.bindings = agent.bind(flow);
         var graph = new StateGraph();
         try {
             for (var node : flow.nodes()) {
@@ -79,6 +86,7 @@ final class GraphEngine {
 
     // A single run follows one path. Neither the graph nor its trace is shared across requests.
     private final class Run {
+        AgentNode.Bindings bindings;
         final String id;
         final List<AgentNode.Exchange> history;
         final Consumer<Step> observer;
@@ -97,23 +105,25 @@ final class GraphEngine {
 
         Map<String, Object> apply(Workflow.Node node, String text) {
             current = node.id();
+            var selection = bindings.byNode().get(node.id());
+            String model = selection == null ? null : selection.label();
             String branch = "";
             String output = text;
-            observer.accept(new Step(node.id(), node.label(), node.type(), text, "", "", 0, "RUNNING"));
+            observer.accept(new Step(node.id(), node.label(), node.type(), text, "", "", 0, "RUNNING", model));
             long before = System.nanoTime();
             try {
                 switch (node.type()) {
                     case CONDITION -> branch = text.contains(node.value()) ? "yes" : "no";
                     case TEMPLATE -> output = node.value().replace("{{input}}", text);
-                    case AGENT -> output = agent.execute(node, text, id, history);
+                    case AGENT -> output = agent.execute(selection.model(), node.value(), text, id + "-" + node.id(), history);
                     case START, END -> { }
                 }
                 if (output.length() > 16000) throw new IllegalStateException("节点输出过长");
             } catch (RuntimeException ex) {
-                observer.accept(new Step(node.id(), node.label(), node.type(), text, "", "", elapsed(before), "FAILED"));
+                observer.accept(new Step(node.id(), node.label(), node.type(), text, "", "", elapsed(before), "FAILED", model));
                 throw ex;
             }
-            var step = new Step(node.id(), node.label(), node.type(), text, output, branch, elapsed(before), "SUCCEEDED");
+            var step = new Step(node.id(), node.label(), node.type(), text, output, branch, elapsed(before), "SUCCEEDED", model);
             steps.add(step);
             observer.accept(step);
             return Map.of("text", output, "branch", branch, "finished", node.type() == Workflow.Type.END);

@@ -8,8 +8,7 @@ import io.agentscope.core.message.TextBlock;
 import io.agentscope.core.model.*;
 import io.agentscope.extensions.model.openai.OpenAIChatModel;
 import java.time.Duration;
-import java.util.List;
-import java.util.ArrayList;
+import java.util.*;
 import io.agentscope.core.message.MsgRole;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -19,11 +18,14 @@ import reactor.core.publisher.Flux;
 final class AgentNode {
     private final Model model;
     private final String mode;
+    private final ModelCatalog catalog;
 
-    AgentNode(@Value("${agent.mode:demo}") String mode,
+    @org.springframework.beans.factory.annotation.Autowired
+    AgentNode(ModelCatalog catalog, @Value("${agent.mode:demo}") String mode,
               @Value("${agent.base-url:https://api.openai.com/v1}") String url,
               @Value("${agent.api-key:}") String key,
               @Value("${agent.model:}") String modelName) {
+        this.catalog = catalog;
         this.mode = mode;
         model = switch (mode) {
             case "demo" -> new DemoModel();
@@ -38,14 +40,41 @@ final class AgentNode {
         };
     }
 
+    AgentNode(String mode, String url, String key, String modelName) {
+        this(null, mode, url, key, modelName);
+    }
+
+    record Bindings(Map<String, ModelCatalog.Selection> byNode, String mode) {}
+
+    // Share a selection within this run only. Later edits take effect on the next invocation.
+    Bindings bind(Workflow flow) {
+        var byNode = new HashMap<String, ModelCatalog.Selection>();
+        var byId = new HashMap<UUID, ModelCatalog.Selection>();
+        String effective = mode;
+        for (var node : flow.nodes()) {
+            if (node.type() != Workflow.Type.AGENT) continue;
+            if (node.modelId() == null) {
+                byNode.put(node.id(), new ModelCatalog.Selection("系统默认 · " + model.getModelName(), model));
+            } else {
+                effective = "openai";
+                try {
+                    byNode.put(node.id(), byId.computeIfAbsent(node.modelId(), catalog::resolve));
+                } catch (IllegalArgumentException ex) {
+                    throw new IllegalArgumentException("节点“" + node.label() + "”：" + ex.getMessage());
+                }
+            }
+        }
+        return new Bindings(Map.copyOf(byNode), effective);
+    }
+
     String mode() { return mode; }
 
     record Exchange(String question, String answer) {}
 
-    String execute(Workflow.Node node, String input, String runId, List<Exchange> history) {
-        var context = RuntimeContext.builder().sessionId(runId + "-" + node.id()).userId("local").build();
-        try (var agent = ReActAgent.builder().name("worker").sysPrompt(node.value())
-                .model(model).maxIters(2).build()) {
+    String execute(Model selected, String prompt, String input, String session, List<Exchange> history) {
+        var context = RuntimeContext.builder().sessionId(session).userId("local").build();
+        try (var agent = ReActAgent.builder().name("worker").sysPrompt(prompt)
+                .model(selected).maxIters(2).build()) {
             var messages = new ArrayList<Msg>();
             for (var past : history) {
                 messages.add(Msg.builderForRole(MsgRole.USER).name("user").textContent(past.question()).build());

@@ -63,7 +63,7 @@ class ChatController {
         var trace = new ArrayList<GraphEngine.Step>();
         var id = job.message().id();
         try {
-            var result = engine.run(job.workflow(), job.message().question(), id.toString(), job.context(), step -> {
+            var result = engine.run(job.workflow(), job.message().question(), id.toString(), job.context(), job.bindings(), step -> {
                 if (step.status().equals("RUNNING")) trace.add(step);
                 else trace.set(trace.size() - 1, step);
                 store.progress(id, trace, "", "RUNNING");

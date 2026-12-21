@@ -126,6 +126,9 @@ class WorkflowCatalog {
         String description = note == null ? "" : note.strip();
         require(description.length() <= 240, "版本说明不能超过 240 个字符");
         var row = new WorkflowRevision(head, mapper.writeValueAsString(flow), description, source);
+        for (var node : flow.nodes()) {
+            if (node.modelId() != null) row.modelIds.add(node.modelId());
+        }
         return snapshot(revisions.save(row));
     }
 

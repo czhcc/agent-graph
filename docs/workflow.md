@@ -59,6 +59,28 @@
 
 参数或定义无效返回 400，工作流或版本不存在返回 404，版本或归档状态冲突返回 409。冲突时请先保留本地修改，重新读取最新版本后再决定如何合并，避免直接重试覆盖他人修改。
 
+## 模型配置与节点引用
+
+模型管理沿用登录会话与 CSRF 校验。配置字段包括显示名称 `name`、服务地址 `baseUrl`、模型标识 `modelName`、密钥 `apiKey` 和启用状态 `enabled`。返回值只包含配置 ID、非密钥字段及并发控制字段 `version`。
+
+| 请求 | 用途 |
+| --- | --- |
+| `GET /api/models` | 查询全部配置，包含已停用项 |
+| `POST /api/models` | 新增配置，返回 201 |
+| `POST /api/models/{id}` | 提交完整配置及 `expectedVersion`。密钥留空时复用原密钥，仅限服务地址未变更 |
+| `POST /api/models/{id}/test` | 向已启用的配置发起测试调用，成功返回 `elapsedMs` |
+| `POST /api/models/{id}/delete` | 提交 `expectedVersion` 删除未被引用的配置 |
+
+配置版本过期、名称重复或删除被引用的模型返回 409。模型连接测试失败返回 502。配置版本与工作流版本独立。
+
+仅 `AGENT` 节点可携带可选的 `modelId`，取值为模型配置 UUID。省略或置空时走系统默认模型。下例使用示意 ID，实际请选用当前数据库中的配置。
+
+```json
+{"id":"summarize","type":"AGENT","label":"生成摘要","value":"概括工单","x":0,"y":180,"modelId":"00000000-0000-4000-8000-000000000001"}
+```
+
+[迁移 V3](../backend/bootstart/src/main/resources/db/migration/V3__model_profiles.sql) 新增模型配置表和版本引用表。模型配置可修改，工作流快照仅固定引用 ID。每次运行时解析全部智能体节点，缺失或停用的引用会导致请求失败。试运行和对话轨迹的 `steps[].model` 记录调用时的显示名称和模型标识。旧轨迹可能没有该字段。`GET /api/runtime` 返回系统默认模式，节点可覆盖默认配置。
+
 ## 结构与语义
 
 工作流包含 `version`（整数 1）、`name`、`nodes` 和 `edges`。完整示例见 [example.json](../frontend/src/example.json)。

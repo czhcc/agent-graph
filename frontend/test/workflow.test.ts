@@ -34,3 +34,19 @@ test('Admin graph migrates its layout and system prompt without provider setting
   nodes[1].type = 'Script'
   assert.throws(() => migrateAdmin(JSON.stringify({nodes,edges})), /Script/)
 })
+
+test('only agent nodes can carry a model UUID, no profile credentials are exported', () => {
+  const data = JSON.parse(json)
+  const id = '00000000-0000-0000-0000-000000000123'
+  Object.assign(data.nodes[2], {modelId:id,apiKey:'not-a-secret',baseUrl:'http://localhost'})
+  const editor = readFlow(JSON.stringify(data))
+  const out = writeFlow(editor.name, editor.nodes, editor.edges)
+  assert.equal(out.nodes[2].modelId,id)
+  assert.ok(!JSON.stringify(out).includes('not-a-secret'))
+  assert.ok(!JSON.stringify(out).includes('baseUrl'))
+  data.nodes[0].modelId = id
+  assert.throws(() => readFlow(JSON.stringify(data)), /模型引用/)
+  delete data.nodes[0].modelId
+  data.nodes[2].modelId = 'unknown'
+  assert.throws(() => readFlow(JSON.stringify(data)), /模型引用/)
+})

@@ -30,7 +30,7 @@ class ChatStore {
     }
     record History(Summary chat, List<Message> messages, boolean hasEarlier) {}
     record Detail(Message message, List<GraphEngine.Step> steps) {}
-    record Job(Summary chat, Message message, Workflow workflow, List<AgentNode.Exchange> context) {}
+    record Job(Summary chat, Message message, Workflow workflow, List<AgentNode.Exchange> context, AgentNode.Bindings bindings) {}
 
     private final EntityManager em;
     private final WorkflowCatalog catalog;
@@ -107,9 +107,10 @@ class ChatStore {
     }
 
     private Job begin(Chat chat, Workflow workflow, String input, List<AgentNode.Exchange> history) {
-        var turn = new ChatTurn(chat, input, agent.mode(), history.size());
+        var bindings = agent.bind(workflow);
+        var turn = new ChatTurn(chat, input, bindings.mode(), history.size());
         em.persist(turn);
-        return new Job(new Summary(chat), new Message(turn), workflow, history);
+        return new Job(new Summary(chat), new Message(turn), workflow, history, bindings);
     }
 
     private static void checkInput(String input) {
@@ -158,7 +159,7 @@ class ChatStore {
         if (status.equals("FAILED") && !trace.isEmpty() && trace.getLast().status().equals("RUNNING")) {
             var last = trace.getLast();
             trace.set(trace.size() - 1, new GraphEngine.Step(last.id(), last.label(), last.type(), last.input(),
-                    "", "", Duration.between(turn.updatedAt, Instant.now()).toMillis(), "FAILED"));
+                    "", "", Duration.between(turn.updatedAt, Instant.now()).toMillis(), "FAILED", last.model()));
         }
         turn.trace = mapper.writeValueAsString(trace);
         turn.answer = answer;

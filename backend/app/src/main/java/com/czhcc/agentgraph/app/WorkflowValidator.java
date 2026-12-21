@@ -25,6 +25,7 @@ final class WorkflowValidator {
             require(n != null && n.id() != null && ID.matcher(n.id()).matches(), "节点 ID 格式错误");
             require(nodes.putIfAbsent(n.id(), n) == null, "节点 ID 重复：" + n.id());
             require(n.type() != null && present(n.label(), 48), "节点类型或名称无效：" + n.id());
+            require(n.modelId() == null || n.type() == Type.AGENT, "仅智能体节点可以指定模型");
             require(Math.abs(n.x()) <= 100000 && Math.abs(n.y()) <= 100000, "节点坐标无效");
             routes.put(n.id(), new LinkedHashMap<>());
             switch (n.type()) {

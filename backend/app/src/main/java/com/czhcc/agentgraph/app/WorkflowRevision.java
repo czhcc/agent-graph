@@ -3,6 +3,8 @@ package com.czhcc.agentgraph.app;
 import jakarta.persistence.*;
 import java.time.Instant;
 import java.util.UUID;
+import java.util.HashSet;
+import java.util.Set;
 
 @Entity
 @Table(name = "ag_workflow_revision")
@@ -20,6 +22,11 @@ class WorkflowRevision {
     String note;
     Integer restoredFrom;
     Instant createdAt;
+
+    @ElementCollection
+    @CollectionTable(name = "ag_revision_model", joinColumns = @JoinColumn(name = "revision_id"))
+    @Column(name = "model_id")
+    Set<UUID> modelIds = new HashSet<>();
 
     protected WorkflowRevision() {}
 

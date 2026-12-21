@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowUp, Bot, ChevronLeft, ChevronRight, CircleCheck, CircleX, Clock3, FileClock,
   ListTree, LoaderCircle, LogOut, MessagesSquare, PanelLeft, Plus, Workflow as Graph, X } from '@lucide/vue'
 import * as api from './api'
-import type { Workflow } from './workflow'
+import { usesModel, type Workflow } from './workflow'
 
 const props = defineProps<{workflow:Workflow; base?:api.Binding; dirty:boolean}>()
 const emit = defineEmits<{ saved:[snapshot:api.Snapshot]; open:[snapshot:api.Snapshot]; editor:[]; logout:[] }>()
@@ -27,12 +27,28 @@ const composer = ref<HTMLTextAreaElement>()
 const pending = ref(false)
 const error = ref('')
 const mode = ref('')
+const target = computed(() => chat.value ? [chat.value.workflowId,chat.value.revision] as const :
+  current.value ? [current.value.id,current.value.revision] as const : null)
+const pinned = ref<Workflow>()
+const external = computed(() => usesModel(pinned.value ?? props.workflow, mode.value))
+const ready = computed(() => !!mode.value && (!target.value || !!pinned.value))
 const sidebar = ref(window.innerWidth > 900)
 const inspector = ref(window.innerWidth > 1020)
 const running = computed(() => messages.value.at(-1)?.status === 'RUNNING')
 const date = (s:string) => new Date(s).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
 const types = {START:'开始',END:'结束',CONDITION:'条件分支',TEMPLATE:'文本模板',AGENT:'智能体'}
 const status = {RUNNING:'执行中',SUCCEEDED:'已完成',FAILED:'执行失败'}
+watch(target, async (key,prev,cleanup) => {
+  if (prev && key && prev[0]===key[0] && prev[1]===key[1] && pinned.value) return
+  pinned.value = undefined
+  if (!key) return
+  let stale = false
+  cleanup(() => { stale = true })
+  try {
+    const data = await api.openVersion(key[0],key[1])
+    if (!stale) pinned.value = data.workflow
+  } catch (e) { if (!stale) error.value = (e as Error).message }
+})
 let poll:number | undefined
 let epoch = 0
 let inspecting = 0
@@ -143,8 +159,8 @@ async function submitMessage(text:string) {
 }
 async function send() {
   const text = input.value.trim()
-  if (running.value || !text || !mode.value) return
-  if (mode.value === 'openai' && !window.confirm('智能体节点可能将本轮输入、提示词和近期对话发送到配置的模型，确认发送？')) return
+  if (running.value || !text || !ready.value) return
+  if (external.value && !window.confirm('智能体节点可能将本轮输入、提示词和近期对话发送到配置的模型，确认发送？')) return
   const result = await submitMessage(text)
   stop()
   chat.value = result.chat
@@ -244,8 +260,8 @@ onMounted(() => task(async () => {
           <textarea ref="composer" aria-label="对话消息" rows="2" maxlength="8000" v-model="input" :disabled="pending"
             placeholder="输入消息，Enter 发送，Shift + Enter 换行" @keydown.enter="keydown"/>
           <div class="bar">
-            <small>{{mode==='demo'?'本地演示 · 智能体仅回显':'OpenAI 兼容模型'}}</small>
-            <button type="submit" class="primary" :disabled="pending||running||!input.trim()||!mode">
+            <small>{{!ready?'正在读取流程…':external?'OpenAI 兼容模型':'本地运行 · 演示模式'}}</small>
+            <button type="submit" class="primary" :disabled="pending||running||!input.trim()||!ready">
               {{running?'执行中':needsSave?'保存并发送':'发送'}}<ArrowUp/>
             </button>
           </div>
@@ -266,6 +282,7 @@ onMounted(() => task(async () => {
           </summary>
           <div class="info">
             <p>{{types[step.type]}} · {{step.id}} · {{status[step.status]}}</p>
+            <p v-if="step.model">模型 · {{step.model}}</p>
             <h4 v-if="step.branch">分支 · {{step.branch==='yes'?'是':'否'}} ({{step.branch}})</h4>
             <h4>输入</h4><pre>{{step.input}}</pre>
             <template v-if="step.status==='SUCCEEDED'"><h4>输出</h4><pre>{{step.output}}</pre></template>

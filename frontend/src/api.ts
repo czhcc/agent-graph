@@ -78,3 +78,12 @@ export const startChat = (workflowId:string,revision:number,input:string) =>
   request<Accepted>('chats',{workflowId,revision,input})
 export const send = (chat:Chat,input:string) =>
   request<Accepted>(`chats/${chat.id}/turns`,{expectedTurn:chat.turnCount,input})
+
+export type ModelProfile = {id:string; name:string; modelName:string; baseUrl:string; enabled:boolean; version:number}
+export type ModelEdit = Pick<ModelProfile,'name'|'modelName'|'baseUrl'|'enabled'> & {apiKey:string; expectedVersion?:number}
+export const models = () => request<ModelProfile[]>('models')
+export const saveModel = (edit:ModelEdit,id?:string) =>
+  request<ModelProfile>(id ? 'models/'+id : 'models',edit)
+export const testModel = (id:string) => request<{elapsedMs:number}>(`models/${id}/test`,{})
+export const deleteModel = (profile:ModelProfile) =>
+  request<{deleted:boolean}>(`models/${profile.id}/delete`,{expectedVersion:profile.version})
