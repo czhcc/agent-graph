@@ -6,8 +6,6 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 import tools.jackson.databind.json.JsonMapper;
 
-import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 
@@ -28,10 +26,11 @@ class AgentGraphApplicationTest {
                   "edges":[{"source":"a","target":"b"},{"source":"b","target":"c"}]},
                  "input":"hello"}
                 """;
-        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/runs"))
+        try (var client = TestLogin.client()) {
+            var request = HttpRequest.newBuilder(TestLogin.url(port, "runs"))
+                .header("X-CSRF-TOKEN", TestLogin.login(client, port))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body)).build();
-        try (var client = HttpClient.newHttpClient()) {
             var response = client.send(request, HttpResponse.BodyHandlers.ofString());
             assertEquals(200, response.statusCode(), response.body());
             var json = JsonMapper.builder().build().readTree(response.body());

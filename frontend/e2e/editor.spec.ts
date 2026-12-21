@@ -1,9 +1,8 @@
+import { login } from './login'
 import { test, expect, type Locator } from '@playwright/test'
 
-test.beforeEach(async ({ page, request }) => {
-  const runtime = await request.get('/api/runtime')
-  expect(await runtime.json()).toEqual({mode: 'demo'})
-  await page.goto('/')
+test.beforeEach(async ({ page }) => {
+  await login(page)
   await expect(page.locator('.vue-flow__edge')).toHaveCount(5)
   page.on('dialog', dialog => dialog.accept())
 })

@@ -1,6 +1,7 @@
 package com.czhcc.agentgraph;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -22,7 +23,13 @@ import static org.junit.jupiter.api.Assertions.*;
         properties = {"agent.mode=demo", "server.address=127.0.0.1"})
 class WorkflowHistoryTest {
     private final JsonMapper json = JsonMapper.builder().build();
-    private final HttpClient client = HttpClient.newHttpClient();
+    private final HttpClient client = TestLogin.client();
+    private String csrf;
+
+    @BeforeEach
+    void login() throws Exception {
+        csrf = TestLogin.login(client, port);
+    }
 
     @Value("${local.server.port}")
     int port;
@@ -116,7 +123,7 @@ class WorkflowHistoryTest {
     private HttpResponse<String> request(String path, Object payload) throws Exception {
         var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/workflows" + path));
         if (payload != null) {
-            builder.header("Content-Type", "application/json")
+            builder.header("X-CSRF-TOKEN", csrf).header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload)));
         }
         return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());

@@ -1,15 +1,23 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { Background, Handle, Position, VueFlow, setupVueFlow, type Connection, type Edge } from '@xyflow/vue'
-import { Bot, Check, FolderOpen, Save, History, CircleCheck, CircleStop, Download, FileText, GitBranch, GripVertical,
+import { LogOut, MessagesSquare, Bot, Check, FolderOpen, Save, History, CircleCheck, CircleStop, Download, FileText, GitBranch, GripVertical,
   LayoutGrid, ListChecks, Maximize, Minus, Pencil, Play, Plus, RotateCcw, SlidersHorizontal,
   SquareTerminal, Trash2, Upload, Workflow as GraphLogo, Zap } from '@lucide/vue'
 import { connection, kinds, readFlow, writeFlow, type Card, type Kind, type Result } from './workflow'
 import { migrateAdmin } from './admin'
 import * as api from './api'
+import ChatRoom from './ChatRoom.vue'
 import VersionPanel from './VersionPanel.vue'
 import sample from './example.json'
 
+defineEmits<{ logout: [] }>()
+const chat = ref(!!sessionStorage.getItem('agent-graph.chat'))
+function backToEditor() {
+  sessionStorage.removeItem('agent-graph.chat')
+  chat.value = false
+  nextTick(() => fitView(fitOptions))
+}
 const catalog = {
   START: { title: '开始', icon: Play, desc: '接收工作流输入', initial: '' },
   AGENT: { title: '智能体', icon: Bot, desc: 'AgentScope ReAct', initial: '请概括用户输入。' },
@@ -199,6 +207,10 @@ async function submit(run: boolean) {
 </script>
 
 <template>
+  <ChatRoom v-if="chat" :workflow="flow" :base="base" :dirty="dirty"
+    @saved="bind($event,false)" @editor="backToEditor" @logout="$emit('logout')"
+    @open="bind($event,true);backToEditor()"/>
+  <template v-else>
   <header>
     <div class="logo"><GraphLogo :size="23" /></div><strong>Agent Graph</strong>
     <span class="divider"></span>
@@ -209,6 +221,7 @@ async function submit(run: boolean) {
       <History/> V{{base.revision}}{{dirty ? ' · 已修改' : ''}}
     </button>
     <div class="actions">
+      <button title="对话" class="chat-entry" @click="chat=true" :disabled="busy"><MessagesSquare/>对话</button>
       <button title="工作流库" @click="versionPanel='library'" :disabled="busy"><FolderOpen/>工作流库</button>
       <button class="save-version" title="保存版本" @click="versionPanel='save'" :disabled="busy"><Save/>保存版本</button>
       <input hidden type="file" accept=".json" ref="file" @change="importFile" />
@@ -216,6 +229,7 @@ async function submit(run: boolean) {
       <button title="导出 JSON" @click="download"><Download/>导出</button>
       <button class="outline" @click="submit(false)" :disabled="busy"><CircleCheck/>校验</button>
       <button class="primary" @click="submit(true)" :disabled="busy"><Play/>{{busy ? '请稍候' : '运行'}}</button>
+      <button title="退出登录" aria-label="退出登录" @click="$emit('logout')"><LogOut/></button>
     </div>
   </header>
   <VersionPanel v-if="versionPanel" :view="versionPanel" :workflow="flow" :base="base" :dirty="dirty"
@@ -325,4 +339,5 @@ async function submit(run: boolean) {
   <footer><span :class="{online:mode}"></span>{{mode==='demo'?'本地演示':mode==='openai'?'OpenAI 兼容模型':'后端未连接'}}
     <i></i>{{nodes.length}} 个节点 · {{edges.length}} 条连线
     <span class="engine">SAA Graph Core &nbsp; / &nbsp; AgentScope 2</span></footer>
+  </template>
 </template>

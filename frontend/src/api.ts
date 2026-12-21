@@ -1,9 +1,34 @@
 import type { Result, Workflow } from './workflow'
+let csrf = ''
+export async function session() {
+  const res = await fetch('/api/session', {cache:'no-store'})
+  if (!res.ok) throw new Error('无法连接后端服务')
+  const data = await res.json()
+  csrf = data.csrf
+  return data.username as string | null
+}
+export async function login(username:string, password:string) {
+  await session()
+  const res = await fetch('/api/login', {method:'POST', headers:{'X-CSRF-TOKEN':csrf},
+    body:new URLSearchParams({username,password})})
+  if (!res.ok) throw new Error(res.status === 401 ? '用户名或密码错误' : '登录失败，请重试')
+  return session()
+}
+export async function logout() {
+  await session()
+  const res = await fetch('/api/logout', {method:'POST',headers:{'X-CSRF-TOKEN':csrf}})
+  if (!res.ok) throw new Error('退出失败，请重试')
+}
+
 
 async function request<T>(path: string, data?: unknown): Promise<T> {
   const res = await fetch('/api/' + path, data === undefined ? {} : {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+    method: 'POST', headers: { 'X-CSRF-TOKEN':csrf, 'Content-Type': 'application/json' }, body: JSON.stringify(data),
   })
+  if (res.status === 401 || res.status === 403) {
+    window.dispatchEvent(new Event('session-expired'))
+    throw new Error('登录已过期')
+  }
   if (!res.headers.get('content-type')?.includes('application/json')) {
     throw new Error('无法连接后端，请确认 8080 端口的服务已启动')
   }
@@ -37,3 +62,19 @@ export const restoreVersion = (base: Binding, revision: number) =>
   request<Snapshot>(`workflows/${base.id}/versions/${revision}/restore`, { expectedRevision: base.revision })
 export const setArchived = (entry: Entry) =>
   request<Entry>(`workflows/${entry.id}/${entry.archived ? 'unarchive' : 'archive'}`, { expectedRevision: entry.revision })
+
+export type Chat = { id:string; workflowId:string; workflowName:string; revision:number; title:string;
+  turnCount:number; updatedAt:string }
+export type Status = 'RUNNING'|'SUCCEEDED'|'FAILED'
+export type Message = {id:string; turnNumber:number; question:string; answer:string; status:Status;
+  mode:string; contextSize:number; elapsedMs:number; createdAt:string}
+export type Trace = {message:Message; steps:Result['steps']}
+type Accepted = {chat:Chat; message:Message}
+export const chats = (page:number) => request<Page<Chat>>(`chats?page=${page}`)
+export const chatHistory = (id:string,before?:number) =>
+  request<{chat:Chat; messages:Message[]; hasEarlier:boolean}>(`chats/${id}` + (before ? '?before='+before : ''))
+export const trace = (id:string,turn:string) => request<Trace>(`chats/${id}/turns/${turn}`)
+export const startChat = (workflowId:string,revision:number,input:string) =>
+  request<Accepted>('chats',{workflowId,revision,input})
+export const send = (chat:Chat,input:string) =>
+  request<Accepted>(`chats/${chat.id}/turns`,{expectedTurn:chat.turnCount,input})

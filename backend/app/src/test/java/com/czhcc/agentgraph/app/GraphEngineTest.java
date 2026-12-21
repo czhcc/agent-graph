@@ -109,6 +109,14 @@ class GraphEngineTest {
             assertEquals("/v1/chat/completions", path.get());
             assertTrue(received.get().contains("设备运维助手"));
             assertTrue(received.get().contains("设备停机"));
+            local.run(example(), "再次停机", "test-chat", List.of(
+                    new AgentNode.Exchange("首轮提问", "首轮答复")), step -> {});
+            var messages = JsonMapper.builder().build().readTree(received.get()).get("messages");
+            assertEquals("user", messages.get(1).get("role").asString());
+            assertTrue(messages.get(1).toString().contains("首轮提问"));
+            assertEquals("assistant", messages.get(2).get("role").asString());
+            assertTrue(messages.get(2).toString().contains("首轮答复"));
+            assertTrue(messages.get(3).toString().contains("再次停机"));
         } finally {
             server.stop(0);
         }

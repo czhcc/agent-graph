@@ -1,6 +1,15 @@
 # 工作流契约 v1
 
-## API
+## 登录与接口调用
+
+访问工作流、运行和对话接口前需登录。客户端应在同一 Cookie 会话下完成以下操作。
+
+1. `GET /api/session` 返回 `username` 和 `csrf`。未登录时用户名为空。
+2. 使用表单编码向 `POST /api/login` 提交 `username`、`password`，并将上一步的 `csrf` 放入 `X-CSRF-TOKEN` 请求头。登录成功返回 204，密码错误返回 401。
+3. 登录后再次请求 `GET /api/session` 取得新的 CSRF 值，后续所有 POST 都携带该请求头。未认证的读取返回 401，CSRF 校验失败返回 403。
+4. `POST /api/logout` 使会话失效并返回 204。服务重启后也需重新登录。
+
+## 试运行
 
 请求体和响应均使用 JSON。通过前端开发服务器或直接访问后端均可。
 
@@ -10,11 +19,23 @@
 | `POST /api/workflows/validate` | 工作流对象 | 校验结构并编译，返回 `{"valid":true}`，不调用模型 |
 | `POST /api/runs` | `{"workflow": 工作流对象, "input": "设备停机"}` | `runId`、`mode`、`output`、`elapsedMs`、`steps` |
 
-每一步包含节点 ID、名称、输出、命中的分支以及耗时。结果一次性返回。结构错误返回 HTTP 400，执行异常返回 HTTP 502，错误正文提供 `message`。示例从仓库根目录执行。
+每一步包含节点 ID、名称、输出、命中的分支以及耗时。结果一次性返回。结构错误返回 HTTP 400，执行异常返回 HTTP 502，错误正文提供 `message`。已登录工作台中，点击「校验」即可编译当前画布。
 
-```sh
-curl -H 'Content-Type: application/json' --data-binary @frontend/src/example.json http://127.0.0.1:8080/api/workflows/validate
-```
+## 工作流对话
+
+| 请求 | 输入 | 正常结果 |
+| --- | --- | --- |
+| `POST /api/chats` | `workflowId`、`revision`、`input` | 202，创建会话并提交首轮 |
+| `GET /api/chats` | 可选 `page=0` | 当前账号的会话，按更新时间倒序，每页 30 条 |
+| `GET /api/chats/{id}` | 可选 `before`，不含该轮 | `chat`、按时间顺序排列的最近 30 轮 `messages`、`hasEarlier` |
+| `POST /api/chats/{id}/turns` | `expectedTurn`、`input` | 202，提交下一轮 |
+| `GET /api/chats/{id}/turns/{turnId}` | 无 | 本轮 `message` 和有序的节点 `steps` |
+
+创建和续聊的 202 响应包含 `chat` 和 `message`。客户端使用 `chat.id` 和 `message.id` 查询运行状态。前端执行中每 650 毫秒查询一次，直到 `SUCCEEDED` 或 `FAILED`。节点轨迹在节点开始和结束时分别写入。快速节点可能在两次轮询之间完成。响应按轮返回完整文本，不做逐字流式输出。
+
+续聊时传入最近一次读取的 `chat.turnCount` 作为 `expectedTurn`。轮次过期或上一轮正在运行时返回 409。每个会话绑定一个工作流 ID 和版本号，归档后可继续旧会话，无法从归档工作流新建会话。每次智能体调用按时间顺序注入最近的完整成功问答对，最多 10 轮、32000 字符，角色为 user 和 assistant。失败轮次保留用于调试。
+
+[迁移 V2](../backend/bootstart/src/main/resources/db/migration/V2__workflow_chat.sql) 新增 `ag_chat` 和 `ag_chat_turn`。会话、问答和节点轨迹跨服务重启保留。刷新页面不会重新提交消息。如果服务在执行期间意外中断，最后一次节点更新超过 120 秒后，查询或续聊会把未完成的轮次标记为失败，可重新发送。系统不自动重放中断的节点。
 
 ## 保存和管理版本
 
@@ -62,4 +83,4 @@ curl -H 'Content-Type: application/json' --data-binary @frontend/src/example.jso
 - 导入前会提示确认。不会迁移供应商配置、用户消息模板、变量引用、重试策略或输出映射。请核对提示词、输入和输出后再运行。
 - 遇到其他节点类型将拒绝导入。导出的文件统一使用 Agent Graph v1，不支持直接回写 Admin。
 
-当前使用 Vue 画布和自定义执行契约。工作流版本保存在服务端，未提交草稿留在浏览器。历史执行记录和模型会话尚未持久化。并行、循环、MCP、人工审批、Durable 恢复和 AG-UI 事件流均未接入。
+当前使用 Vue 画布和自定义执行契约。工作流版本保存在服务端，未提交草稿留在浏览器。对话和逐轮轨迹持久化，单独的画布试运行不进入对话历史。并行、循环、MCP、人工审批、Durable 恢复和 AG-UI 事件流均未接入。

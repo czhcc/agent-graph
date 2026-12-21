@@ -1,3 +1,4 @@
+import { login } from './login'
 import { test, expect, type Page } from '@playwright/test'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact:true })
@@ -7,12 +8,10 @@ async function save(page: Page, note: string) {
   await button(page, '确认保存').click()
 }
 
-test('save, reopen from another browser, handle conflicts, restore and archive', async ({page, browser, request}) => {
-  const runtime = await request.get('/api/runtime')
-  expect(await runtime.json()).toEqual({mode:'demo'})
+test('save, reopen from another browser, handle conflicts, restore and archive', async ({page, browser}) => {
+  await login(page)
   page.on('dialog', d => d.accept())
   const name = '版本回归 ' + Date.now()
-  await page.goto('/')
   await page.getByLabel('工作流名称').fill(name)
   await save(page, '首版')
   await expect(page.getByTitle('版本历史')).toHaveText('V1')
@@ -21,7 +20,7 @@ test('save, reopen from another browser, handle conflicts, restore and archive',
 
   const other = await browser.newPage()
   other.on('dialog', d => d.accept())
-  await other.goto(page.url())
+  await login(other,page.url())
   await button(other, '工作流库').click()
   await other.locator('article').filter({hasText:name}).getByText('打开').click()
   await expect(other.getByLabel('工作流名称')).toHaveValue(name)

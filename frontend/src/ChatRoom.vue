@@ -1,0 +1,362 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { ArrowUp, Bot, ChevronLeft, ChevronRight, CircleCheck, CircleX, Clock3, FileClock,
+  ListTree, LoaderCircle, LogOut, MessagesSquare, PanelLeft, Plus, Workflow as Graph, X } from '@lucide/vue'
+import * as api from './api'
+import type { Workflow } from './workflow'
+
+const props = defineProps<{workflow:Workflow; base?:api.Binding; dirty:boolean}>()
+const emit = defineEmits<{ saved:[snapshot:api.Snapshot]; open:[snapshot:api.Snapshot]; editor:[]; logout:[] }>()
+const key = 'agent-graph.chat'
+const list = ref<api.Chat[]>([])
+const page = ref(0)
+const more = ref(false)
+const chat = ref<api.Chat>()
+const messages = ref<api.Message[]>([])
+const earlier = ref(false)
+const flows = ref<api.Entry[]>([])
+const selected = ref('')
+const current = computed(() => flows.value.find(w => w.id === selected.value))
+const needsSave = computed(() => !chat.value && !current.value && (!props.base || props.dirty))
+const name = computed(() => chat.value?.workflowName ?? current.value?.name ?? props.workflow.name)
+const version = computed(() => chat.value?.revision ?? current.value?.revision ?? props.base?.revision)
+const trace = ref<api.Trace>()
+const input = ref('')
+const scroller = ref<HTMLElement>()
+const composer = ref<HTMLTextAreaElement>()
+const pending = ref(false)
+const error = ref('')
+const mode = ref('')
+const sidebar = ref(window.innerWidth > 900)
+const inspector = ref(window.innerWidth > 1020)
+const running = computed(() => messages.value.at(-1)?.status === 'RUNNING')
+const date = (s:string) => new Date(s).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
+const types = {START:'开始',END:'结束',CONDITION:'条件分支',TEMPLATE:'文本模板',AGENT:'智能体'}
+const status = {RUNNING:'执行中',SUCCEEDED:'已完成',FAILED:'执行失败'}
+let poll:number | undefined
+let epoch = 0
+let inspecting = 0
+
+function stop() {
+  window.clearTimeout(poll)
+  epoch++
+  inspecting++
+}
+onUnmounted(stop)
+async function task(fn:()=>Promise<void>) {
+  if (pending.value) return
+  pending.value = true
+  error.value = ''
+  try { await fn() }
+  catch (e) { error.value = (e as Error).message }
+  finally {
+    pending.value = false
+    if (fn === send) nextTick(() => composer.value?.focus())
+  }
+}
+async function loadList(index:number) {
+  const data = await api.chats(index)
+  list.value = data.items
+  page.value = index
+  more.value = data.hasNext
+}
+async function bottom() {
+  await nextTick()
+  if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
+}
+function mobileClose() {
+  if (window.innerWidth <= 900) sidebar.value = false
+  if (window.innerWidth <= 1020) inspector.value = false
+}
+function fresh() {
+  stop()
+  sessionStorage.removeItem(key)
+  chat.value = undefined
+  trace.value = undefined
+  messages.value = []
+  earlier.value = false
+  input.value = error.value = selected.value = ''
+  mobileClose()
+  nextTick(() => composer.value?.focus())
+}
+async function refresh(id:string, turn:string, generation:number) {
+  try {
+    const data = await api.trace(id,turn)
+    if (generation !== epoch) return
+    const row = messages.value.find(m => m.id === turn)
+    if (row) Object.assign(row,data.message)
+    if (!trace.value || trace.value.message.id === turn) trace.value = data
+    if (data.message.status !== 'RUNNING') {
+      await bottom()
+      return
+    }
+  } catch (e) {
+    if (generation !== epoch) return
+    error.value = (e as Error).message
+    return
+  }
+  poll = window.setTimeout(() => refresh(id,turn,generation), 650)
+}
+async function open(id:string, preserveInput=false) {
+  const draft = preserveInput ? input.value : ''
+  const data = await api.chatHistory(id)
+  fresh()
+  input.value = draft
+  sessionStorage.setItem(key,id)
+  chat.value = data.chat
+  messages.value = data.messages
+  earlier.value = data.hasEarlier
+  await bottom()
+  const last = data.messages.at(-1)
+  if (last) await refresh(id,last.id,epoch)
+}
+async function older() {
+  const data = await api.chatHistory(chat.value!.id,messages.value[0].turnNumber)
+  const height = scroller.value!.scrollHeight
+  messages.value.unshift(...data.messages)
+  earlier.value = data.hasEarlier
+  await nextTick()
+  scroller.value!.scrollTop += scroller.value!.scrollHeight - height
+}
+async function inspect(message:api.Message) {
+  const serial = ++inspecting
+  inspector.value = true
+  if (window.innerWidth <= 900) sidebar.value = false
+  try {
+    const data = await api.trace(chat.value!.id,message.id)
+    if (serial === inspecting) trace.value = data
+  } catch (e) { if (serial === inspecting) error.value = (e as Error).message }
+}
+async function openCanvas() {
+  if (props.dirty && !window.confirm('打开会话对应的版本会替换当前画布，是否继续？')) return
+  emit('open',await api.openVersion(chat.value!.workflowId,chat.value!.revision))
+}
+async function submitMessage(text:string) {
+  if (chat.value) return api.send(chat.value,text)
+  if (current.value) return api.startChat(current.value.id,current.value.revision,text)
+  if (props.base && !props.dirty) return api.startChat(props.base.id,props.base.revision,text)
+  const saved = await api.saveWorkflow(props.workflow,'从画布发起对话',props.base)
+  emit('saved',saved)
+  flows.value = [{id:saved.id, revision:saved.revision, name:saved.workflow.name,
+    archived:false, updatedAt:saved.createdAt}, ...flows.value.filter(w => w.id !== saved.id)]
+  return api.startChat(saved.id,saved.revision,text)
+}
+async function send() {
+  const text = input.value.trim()
+  if (running.value || !text || !mode.value) return
+  if (mode.value === 'openai' && !window.confirm('智能体节点可能将本轮输入、提示词和近期对话发送到配置的模型，确认发送？')) return
+  const result = await submitMessage(text)
+  stop()
+  chat.value = result.chat
+  sessionStorage.setItem(key,result.chat.id)
+  messages.value.push(result.message)
+  input.value = ''
+  trace.value = {message:result.message,steps:[]}
+  await bottom()
+  void refresh(result.chat.id,result.message.id,epoch)
+  await loadList(0)
+}
+function keydown(event:KeyboardEvent) {
+  if (!event.shiftKey && !event.isComposing) {
+    event.preventDefault()
+    task(send)
+  }
+}
+onMounted(() => task(async () => {
+  mode.value = (await api.runtime()).mode
+  await loadList(0)
+  for (let i=0; ;i++) {
+    const part = await api.listWorkflows(false,i)
+    flows.value.push(...part.items)
+    if (!part.hasNext) break
+  }
+  const last = sessionStorage.getItem(key)
+  if (last && /^[a-f0-9-]{36}$/.test(last)) {
+    try { await open(last) }
+    catch (e) { sessionStorage.removeItem(key); throw e }
+  }
+}))
+</script>
+
+<template>
+  <div class="room" :class="{sidebar,inspector}">
+    <aside v-if="sidebar" class="sessions">
+      <div class="brand"><span class="logo"><Graph/></span>Agent Graph
+        <button class="compact" @click="sidebar=false" aria-label="关闭侧栏"><X/></button>
+      </div>
+      <button class="primary" @click="fresh" :disabled="pending"><Plus/>新对话</button>
+      <h3><FileClock/>历史对话</h3>
+      <div class="entries">
+        <button v-for="item in list" :key="item.id" :class="{active:item.id===chat?.id}"
+          :disabled="pending" @click="task(()=>open(item.id))">
+          <b>{{item.title}}</b><small>{{item.workflowName}} · V{{item.revision}}</small>
+          <small>{{date(item.updatedAt)}} · {{item.turnCount}} 轮</small>
+        </button>
+        <p v-if="!pending&&!list.length">发送第一条消息后，对话将自动保存在这里。</p>
+      </div>
+      <div class="pages" v-if="page||more">
+        <button aria-label="上一页" :disabled="pending||!page" @click="task(()=>loadList(page-1))"><ChevronLeft/></button>
+        {{page+1}}
+        <button aria-label="下一页" :disabled="pending||!more" @click="task(()=>loadList(page+1))"><ChevronRight/></button>
+      </div>
+      <div class="account"><span> A </span>admin<button title="退出登录" aria-label="退出登录" @click="emit('logout')"><LogOut/></button></div>
+    </aside>
+    <section class="center">
+      <div class="top">
+        <button @click="sidebar=!sidebar" title="历史对话" aria-label="历史对话"><PanelLeft/></button>
+        <button @click="emit('editor')" :disabled="pending"><Graph/>流程设计</button>
+        <select v-if="!chat" v-model="selected" aria-label="选择工作流" :disabled="pending">
+          <option value="">当前画布 · {{workflow.name}}{{needsSave?' · 待保存':' · V'+version}}</option>
+          <option v-for="w in flows" :key="w.id" :value="w.id">{{w.name}} · V{{w.revision}} · {{w.id.slice(0,6)}}</option>
+        </select>
+        <button v-else class="flow-link" title="在画布打开本次对话的工作流版本" @click="task(openCanvas)" :disabled="pending">
+          <b>{{name}}</b> V{{version}}
+        </button>
+        <button class="toggle" :class="{active:inspector}" @click="inspector=!inspector" aria-label="节点调试"><ListTree/>调试</button>
+      </div>
+      <div class="thread" ref="scroller">
+        <div class="welcome" v-if="!chat">
+          <span><MessagesSquare/></span>
+          <h1>{{name}}</h1>
+          <p>输入消息，沿工作流执行一轮对话。</p>
+          <p>{{needsSave?'首次发送会先保存当前画布。':'对话将固定使用 V'+version+'，每轮都可以回看节点轨迹。'}}</p>
+        </div>
+        <button class="older" v-if="earlier" @click="task(older)" :disabled="pending">查看更早的消息</button>
+        <article v-for="m in messages" :key="m.id">
+          <div class="question">{{m.question}}</div>
+          <div class="assistant">
+            <span class="avatar"><Bot/></span>
+            <div>
+              <h3>工作流回复 <small>{{date(m.createdAt)}}</small></h3>
+              <div class="answer" :class="{failed:m.status==='FAILED'}">{{m.answer||'工作流执行中…'}}</div>
+              <button class="inspect" :class="{active:trace?.message.id===m.id&&inspector}" @click="inspect(m)">
+                <ListTree/>第 {{m.turnNumber}} 轮 · {{status[m.status]}} · {{m.elapsedMs}} ms <ChevronRight/>
+              </button>
+            </div>
+          </div>
+        </article>
+      </div>
+      <div class="write">
+        <div v-if="error" role="alert">{{error}}
+          <button v-if="chat" @click="task(()=>open(chat!.id,true))">刷新对话</button>
+        </div>
+        <form @submit.prevent="task(send)">
+          <textarea ref="composer" aria-label="对话消息" rows="2" maxlength="8000" v-model="input" :disabled="pending"
+            placeholder="输入消息，Enter 发送，Shift + Enter 换行" @keydown.enter="keydown"/>
+          <div class="bar">
+            <small>{{mode==='demo'?'本地演示 · 智能体仅回显':'OpenAI 兼容模型'}}</small>
+            <button type="submit" class="primary" :disabled="pending||running||!input.trim()||!mode">
+              {{running?'执行中':needsSave?'保存并发送':'发送'}}<ArrowUp/>
+            </button>
+          </div>
+        </form>
+      </div>
+    </section>
+    <aside class="debug" v-if="inspector">
+      <div class="top"><ListTree/><h2>节点调试</h2><button aria-label="关闭调试" @click="inspector=false"><X/></button></div>
+      <div v-if="trace" class="log">
+        <h3>第 {{trace.message.turnNumber}} 轮 · {{status[trace.message.status]}}<small><Clock3/> {{trace.message.elapsedMs}} ms</small></h3>
+        <p>V{{version}} · {{trace.message.mode}} · 历史上下文 {{trace.message.contextSize}} 轮</p>
+        <p class="mono">Run ID · {{trace.message.id}}</p>
+        <p class="failed" v-if="trace.message.status==='FAILED'">{{trace.message.answer}}</p>
+        <details v-for="step in trace.steps" :key="trace.message.id+step.id" :class="step.type" :open="step.status==='FAILED'">
+          <summary>
+            <CircleCheck v-if="step.status==='SUCCEEDED'"/><CircleX v-else-if="step.status==='FAILED'" class="failed"/><LoaderCircle v-else/>
+            <b>{{step.label}}</b><small>{{step.status==='RUNNING'?'执行中':step.elapsedMs+' ms'}}</small>
+          </summary>
+          <div class="info">
+            <p>{{types[step.type]}} · {{step.id}} · {{status[step.status]}}</p>
+            <h4 v-if="step.branch">分支 · {{step.branch==='yes'?'是':'否'}} ({{step.branch}})</h4>
+            <h4>输入</h4><pre>{{step.input}}</pre>
+            <template v-if="step.status==='SUCCEEDED'"><h4>输出</h4><pre>{{step.output}}</pre></template>
+          </div>
+        </details>
+        <p v-if="trace.steps.length">点击节点查看输入、输出与分支。</p>
+      </div>
+      <div class="empty" v-else><ListTree/><p>发送消息后，这里会按执行顺序显示节点状态、输入输出和耗时。</p></div>
+    </aside>
+  </div>
+</template>
+
+<style scoped>
+.room { grid-row:1/-1; display:flex; min-height:0; height:100dvh; background:white; overflow:hidden; border:0 }
+.sessions,.center { display:flex; flex-direction:column; min-width:0 }
+.sessions { width:242px; flex:none; background:#f5f8fa; border-right:1px solid var(--line); padding:0 14px }
+.brand,.account,.pages,.top,.bar,.log small,.assistant { display:flex; align-items:center; gap:9px }
+.brand { height:68px; flex:none; font-size:18px; font-weight:700; padding-left:5px }
+.sessions h3 { margin:26px 8px 10px; color:var(--muted); font-weight:500 }
+.entries { flex:1; overflow:auto }
+.entries button { display:block; text-align:left; width:100%; padding:12px; margin-bottom:3px; white-space:normal }
+.entries b,.entries small,.flow-link b { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.entries small { margin-top:3px }
+.entries p { padding:10px; line-height:1.8 }
+.active,.active:hover:not(:disabled) { background:#dcf1ec; color:#086f63 }
+.pages { justify-content:center }
+.account { border-top:1px solid var(--line); padding:14px 6px }
+.account span,.avatar,.welcome span { display:grid; place-items:center; width:32px; height:32px; border-radius:10px; background:var(--soft); color:var(--teal); font-weight:600; flex:none }
+.account button,.toggle,.debug .top button,.compact { margin-left:auto }
+.center { flex:1 }
+.top { height:68px; padding:0 14px; border-bottom:1px solid var(--line); flex:none; gap:5px }
+.top button { padding:9px }
+.flow-link,select { min-width:0; padding:8px; background:#f4f7fa; border-radius:8px; border:none; color:#34455c; font:inherit; font-size:13px; cursor:pointer }
+.thread { flex:1; overflow:auto; padding:18px clamp(16px,4vw,80px) }
+.welcome,.empty { display:grid; justify-items:center; text-align:center; align-content:center; gap:8px; min-height:75%; padding:22px }
+.welcome span { width:62px; height:62px; border-radius:20px }
+.welcome svg { width:31px; height:31px }
+.welcome h1 { font-size:23px; margin:10px 0 4px; overflow-wrap:anywhere }
+.welcome p,.empty p { font-size:14px; line-height:1.8 }
+.older { margin:auto; color:var(--teal) }
+article,.write { max-width:820px; margin:auto }
+article { padding:12px 0 }
+.question,.answer,pre { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.8 }
+.question { background:#e2f5f0; padding:11px 16px; border-radius:15px 15px 3px 15px; width:fit-content; max-width:86%; margin-left:auto; color:#123e39 }
+.assistant { align-items:flex-start; gap:12px; margin:22px 0 4px }
+.assistant>div { min-width:0 }
+.avatar { background:var(--teal); color:white }
+.avatar svg { width:20px }
+.assistant h3 { padding-top:5px }
+.assistant small { margin-left:4px }
+.answer { margin:8px 0 12px; font-size:15px }
+.inspect { font-size:12px; padding:6px 10px; color:#526883; border:1px solid var(--line); gap:5px }
+.inspect.active { color:var(--teal); border-color:#c9eae2 }
+.write { padding:12px 22px 24px; width:100% }
+form { padding:14px; border-radius:16px; border:1px solid #cbd6dd; box-shadow:0 5px 22px #1927400c }
+form:focus-within { border-color:#58a79e; box-shadow:0 0 0 3px #edf8f6 }
+textarea { width:100%; border:none; outline:none; resize:vertical; max-height:22vh }
+.bar { justify-content:space-between; margin-top:6px }
+.bar button { padding:8px 14px }
+[role=alert],.failed { color:#b7394b }
+[role=alert] { margin-bottom:8px; display:flex; align-items:center; justify-content:space-between }
+.debug { width:clamp(310px,26vw,400px); flex:none; border-left:1px solid var(--line) }
+.debug .top { gap:10px; padding-left:20px }
+.debug .top>svg,.empty svg { color:var(--teal); width:19px }
+.log { padding:22px 18px }
+.log small svg { width:13px; height:13px }
+.log p { margin:7px 0; overflow-wrap:anywhere }
+.mono { font:11px/1.7 monospace; margin-bottom:20px!important }
+details { margin:10px 0; border:1px solid var(--line); border-radius:10px }
+summary { display:flex; align-items:center; padding:13px 11px; gap:8px }
+summary svg { width:17px; height:17px; color:var(--teal); flex:none }
+summary svg.failed { color:#b7394b }
+summary small { margin-left:auto; white-space:nowrap }
+summary::after { content:'›'; font-size:17px; color:var(--muted) }
+details[open] summary { background:var(--bg); color:var(--fg); border-radius:9px 9px 0 0 }
+details[open] summary::after { transform:rotate(90deg) }
+.info { padding:6px 12px 12px }
+h4 { font-size:12px; margin:10px 0 5px }
+pre { background:#f5f7fa; border-radius:6px; padding:8px; font-size:12px; margin:0; max-height:250px; overflow:auto }
+.compact { display:none }
+@media(max-width:1020px) {
+  .debug { position:absolute; right:0; inset-block:0; z-index:5; width:min(100%,380px); box-shadow:-12px 0 40px #182c4217 }
+}
+@media(max-width:900px) {
+  .sessions { position:absolute; left:0; inset-block:0; z-index:6; box-shadow:12px 0 40px #182c4217 }
+  .compact { display:flex }
+}
+@media(max-width:580px) {
+  .top { padding:0 5px; gap:2px }
+  .top button { padding:7px; gap:4px; font-size:12px }
+  .write { padding:10px }
+  .thread { padding:10px 15px }
+}
+</style>

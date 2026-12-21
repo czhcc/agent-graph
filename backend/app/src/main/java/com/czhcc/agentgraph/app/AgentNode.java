@@ -9,6 +9,8 @@ import io.agentscope.core.model.*;
 import io.agentscope.extensions.model.openai.OpenAIChatModel;
 import java.time.Duration;
 import java.util.List;
+import java.util.ArrayList;
+import io.agentscope.core.message.MsgRole;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
@@ -38,11 +40,19 @@ final class AgentNode {
 
     String mode() { return mode; }
 
-    String execute(Workflow.Node node, String input, String runId) {
+    record Exchange(String question, String answer) {}
+
+    String execute(Workflow.Node node, String input, String runId, List<Exchange> history) {
         var context = RuntimeContext.builder().sessionId(runId + "-" + node.id()).userId("local").build();
         try (var agent = ReActAgent.builder().name("worker").sysPrompt(node.value())
                 .model(model).maxIters(2).build()) {
-            Msg answer = agent.call(input, context).block(Duration.ofSeconds(45));
+            var messages = new ArrayList<Msg>();
+            for (var past : history) {
+                messages.add(Msg.builderForRole(MsgRole.USER).name("user").textContent(past.question()).build());
+                messages.add(Msg.builderForRole(MsgRole.ASSISTANT).name("worker").textContent(past.answer()).build());
+            }
+            messages.add(Msg.builderForRole(MsgRole.USER).name("user").textContent(input).build());
+            Msg answer = agent.call(messages, context).block(Duration.ofSeconds(45));
             if (answer == null || answer.getTextContent() == null || answer.getTextContent().isBlank()) {
                 throw new IllegalStateException("模型未返回文本");
             }

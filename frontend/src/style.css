@@ -159,3 +159,20 @@ footer i { height:12px; border-right:1px solid var(--line); margin:0 5px }
   #app { grid-template-rows:auto auto 34px }
   .actions button { padding:7px 4px; font-size:12px; margin:0 }
 }
+.chat-entry { color:var(--teal); font-weight:600 }
+@media(max-width:1270px) {
+  header { gap:5px; padding:0 12px }
+  .actions { gap:2px }
+  .actions button { padding:8px; gap:5px }
+  .name input { width:125px }
+}
+@media(max-width:1120px) {
+  header strong,.divider { display:none }
+  .actions button[title$="JSON"] { font-size:0; gap:0 }
+}
+@media(max-width:860px) {
+  #app { grid-template-rows:auto minmax(0,1fr) 32px }
+  header { flex-wrap:wrap; padding:8px 12px }
+  .actions { width:100%; justify-content:space-between; flex-wrap:wrap }
+}
+@media(max-width:630px) { #app { grid-template-rows:auto auto 34px } }

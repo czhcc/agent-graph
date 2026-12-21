@@ -10,13 +10,14 @@ import org.springframework.stereotype.Service;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 import static com.alibaba.cloud.ai.graph.action.AsyncEdgeAction.edge_async;
-import static com.alibaba.cloud.ai.graph.action.AsyncNodeAction.node_async;
 import static com.czhcc.agentgraph.app.WorkflowValidator.require;
 
 @Service
 final class GraphEngine {
-    record Step(String id, String label, String output, String branch, long elapsedMs) {}
+    record Step(String id, String label, Workflow.Type type, String input, String output,
+                String branch, long elapsedMs, String status) {}
     record Result(String runId, String mode, String output, List<Step> steps, long elapsedMs) {}
 
     private final AgentNode agent;
@@ -30,8 +31,12 @@ final class GraphEngine {
     }
 
     Result run(Workflow flow, String input) {
+        return run(flow, input, UUID.randomUUID().toString(), List.of(), step -> {});
+    }
+
+    Result run(Workflow flow, String input, String id, List<AgentNode.Exchange> history, Consumer<Step> observer) {
         require(input != null && !input.isBlank() && input.length() <= 8000, "输入须为 1 至 8000 个字符");
-        var run = new Run();
+        var run = new Run(id, history, observer);
         var graph = compile(flow, run);
         try {
             var state = graph.invoke(Map.of("text", (Object) input)).orElseThrow();
@@ -51,15 +56,10 @@ final class GraphEngine {
         var graph = new StateGraph();
         try {
             for (var node : flow.nodes()) {
-                if (node.type() == Workflow.Type.AGENT) {
-                    // ReActAgent.call may block. Keep it off Reactor event-loop threads.
-                    graph.addNode(node.id(), state -> CompletableFuture.supplyAsync(
-                            () -> run.apply(node, state.<String>value("text").orElseThrow()),
-                            task -> Thread.startVirtualThread(task)));
-                } else {
-                    graph.addNode(node.id(), node_async(state ->
-                            run.apply(node, state.<String>value("text").orElseThrow())));
-                }
+                // Both agent calls and persisting node transitions can block.
+                graph.addNode(node.id(), state -> CompletableFuture.supplyAsync(
+                        () -> run.apply(node, state.<String>value("text").orElseThrow()),
+                        Thread::startVirtualThread));
             }
             graph.addEdge(StateGraph.START, plan.start());
             for (var node : flow.nodes()) {
@@ -79,24 +79,43 @@ final class GraphEngine {
 
     // A single run follows one path. Neither the graph nor its trace is shared across requests.
     private final class Run {
-        final String id = UUID.randomUUID().toString();
+        final String id;
+        final List<AgentNode.Exchange> history;
+        final Consumer<Step> observer;
+
+        Run() { this("", List.of(), step -> {}); }
+
+        Run(String id, List<AgentNode.Exchange> history, Consumer<Step> observer) {
+            this.id = id;
+            this.history = history;
+            this.observer = observer;
+        }
+
         final long started = System.nanoTime();
         final List<Step> steps = new ArrayList<>();
         volatile String current = "graph";
 
         Map<String, Object> apply(Workflow.Node node, String text) {
             current = node.id();
-            long before = System.nanoTime();
             String branch = "";
             String output = text;
-            switch (node.type()) {
-                case CONDITION -> branch = text.contains(node.value()) ? "yes" : "no";
-                case TEMPLATE -> output = node.value().replace("{{input}}", text);
-                case AGENT -> output = agent.execute(node, text, id);
-                case START, END -> { }
+            observer.accept(new Step(node.id(), node.label(), node.type(), text, "", "", 0, "RUNNING"));
+            long before = System.nanoTime();
+            try {
+                switch (node.type()) {
+                    case CONDITION -> branch = text.contains(node.value()) ? "yes" : "no";
+                    case TEMPLATE -> output = node.value().replace("{{input}}", text);
+                    case AGENT -> output = agent.execute(node, text, id, history);
+                    case START, END -> { }
+                }
+                if (output.length() > 16000) throw new IllegalStateException("节点输出过长");
+            } catch (RuntimeException ex) {
+                observer.accept(new Step(node.id(), node.label(), node.type(), text, "", "", elapsed(before), "FAILED"));
+                throw ex;
             }
-            if (output.length() > 16000) throw new IllegalStateException("节点输出过长");
-            steps.add(new Step(node.id(), node.label(), output, branch, elapsed(before)));
+            var step = new Step(node.id(), node.label(), node.type(), text, output, branch, elapsed(before), "SUCCEEDED");
+            steps.add(step);
+            observer.accept(step);
             return Map.of("text", output, "branch", branch, "finished", node.type() == Workflow.Type.END);
         }
     }

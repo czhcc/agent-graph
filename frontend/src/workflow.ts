@@ -16,7 +16,7 @@ export type Result = {
   elapsedMs: number
   mode: string
   output: string
-  steps: { id: string; label: string; output: string; branch: string; elapsedMs: number }[]
+  steps: { id: string; label: string; type: Kind; input:string; status:"RUNNING"|"SUCCEEDED"|"FAILED"; output: string; branch: string; elapsedMs: number }[]
 }
 
 export function connection({ source, target, branch }: Link): Edge {
