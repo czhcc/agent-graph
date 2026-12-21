@@ -17,3 +17,6 @@ frontend/test-results/
 *.mv.db
 *.trace.db
 *.lock.db
+
+# Local H2 data and sidecar files
+/data/

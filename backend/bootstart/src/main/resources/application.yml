@@ -1,0 +1,36 @@
+spring:
+  application:
+    name: agent-graph
+  profiles:
+    default: local
+  threads:
+    virtual:
+      enabled: true
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+    clean-disabled: true
+    fail-on-missing-locations: true
+    # Spring Boot resolves {vendor} from the JDBC connection (h2 or postgresql).
+    locations: "classpath:db/migration/{vendor}"
+
+server:
+  address: 127.0.0.1
+  port: 8080
+  servlet:
+    session:
+      cookie:
+        http-only: true
+        same-site: lax
+      timeout: 8h
+
+agent:
+  admin-password: "${AGENT_ADMIN_PASSWORD:123456}"
+  model-master-key: "${AGENT_GRAPH_MODEL_MASTER_KEY:}"
+  model-key-file: "${AGENT_GRAPH_MODEL_KEY_FILE:${user.home}/.agent-graph/models.key}"

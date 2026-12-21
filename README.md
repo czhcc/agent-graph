@@ -51,7 +51,17 @@ npm run dev
 
 ## 数据库配置
 
-默认 H2 文件位于启动用户的 `~/.agent-graph/workflows.mv.db`，重启后保留。可设置 `AGENT_GRAPH_H2_PATH` 指向其他绝对路径，省略 `.mv.db` 后缀。单机使用时只启动一个后端进程访问同一文件。
+公共配置见 [application.yml](backend/bootstart/src/main/resources/application.yml)。未指定 profile 时使用 `local`。从旧版本升级后首次启动前，在 `backend` 目录执行一次 `mvn clean`，清除旧构建目录中残留的 properties 文件和迁移脚本。
+
+| Profile | 配置文件 | 数据库 | Flyway 迁移目录 |
+| --- | --- | --- | --- |
+| `local`（默认） | [application-local.yml](backend/bootstart/src/main/resources/application-local.yml) | 文件型 H2 | [db/migration/h2](backend/bootstart/src/main/resources/db/migration/h2) |
+| `postgres` | [application-postgres.yml](backend/bootstart/src/main/resources/application-postgres.yml) | PostgreSQL | [db/migration/postgresql](backend/bootstart/src/main/resources/db/migration/postgresql) |
+| `test`（仅测试） | [application-test.yml](backend/bootstart/src/test/resources/application-test.yml) | 内存 H2 | [db/migration/h2](backend/bootstart/src/main/resources/db/migration/h2) |
+
+默认 H2 文件是仓库根目录下的 `data/workflows.mv.db`，与 `backend`、`frontend` 同级的 `data` 目录会自动创建。通过 Maven、IDE 或仓库内构建的 JAR 启动时共用此路径。将 JAR 单独部署到源码树外时，默认使用启动工作目录的 `data/workflows.mv.db`。可设置 `AGENT_GRAPH_H2_PATH` 指向其他绝对路径，省略 `.mv.db` 后缀。同一文件只允许一个后端进程访问。
+
+**已有 H2 数据**　程序不会自动搬迁或覆盖旧库。要继续使用旧库，可将 `AGENT_GRAPH_H2_PATH` 设为原用户目录下 `.agent-graph/workflows` 的绝对路径。也可以先停止后端并备份旧文件，再将 `~/.agent-graph/workflows.mv.db` 复制到仓库的 `data/` 目录，避免覆盖已有文件。模型和 MCP 凭证仍使用原来的主密钥，默认密钥文件位置不变。
 
 切换 PostgreSQL 时，先创建空数据库 `agent_graph`，为应用账号授予目标 schema 的建表和读写权限。通过运行环境注入 `AGENT_GRAPH_PG_PASSWORD`，在后端启动配置中设置以下变量，再按原方式启动。
 
@@ -61,7 +71,7 @@ AGENT_GRAPH_PG_URL=jdbc:postgresql://127.0.0.1:5432/agent_graph
 AGENT_GRAPH_PG_USER=agent_graph
 ```
 
-两种数据库使用相同的 [Flyway 迁移脚本](backend/bootstart/src/main/resources/db/migration)。启动时 Flyway 自动建表和升级，Hibernate 校验表结构。切换数据库不会自动搬迁数据。单个流程可通过 JSON 导出后重新导入，历史留在原库。
+Flyway 根据 JDBC 数据库类型将 `classpath:db/migration/{vendor}` 解析到对应子目录。V1 至 V6 保持原有内容。后续变更请为两种数据库分别添加新版本脚本。启动时 Flyway 自动建表和升级，Hibernate 校验表结构。切换数据库不会自动搬迁数据。单个流程可通过 JSON 导出后重新导入，历史留在原库。
 
 ## 智能体管理
 

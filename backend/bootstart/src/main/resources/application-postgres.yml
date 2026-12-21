@@ -1,0 +1,6 @@
+spring:
+  datasource:
+    url: "${AGENT_GRAPH_PG_URL:jdbc:postgresql://127.0.0.1:5432/agent_graph}"
+    username: "${AGENT_GRAPH_PG_USER}"
+    password: "${AGENT_GRAPH_PG_PASSWORD}"
+    driver-class-name: org.postgresql.Driver

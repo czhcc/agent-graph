@@ -35,7 +35,7 @@
 
 续聊时传入最近一次读取的 `chat.turnCount` 作为 `expectedTurn`。轮次过期或上一轮正在运行时返回 409。每个会话绑定一个工作流 ID 和版本号，归档后可继续旧会话，无法从归档工作流新建会话。每次智能体调用按时间顺序注入最近的完整成功问答对，最多 10 轮、32000 字符，角色为 user 和 assistant。失败轮次保留用于调试。
 
-[迁移 V2](../backend/bootstart/src/main/resources/db/migration/V2__workflow_chat.sql) 新增 `ag_chat` 和 `ag_chat_turn`。会话、问答和节点轨迹跨服务重启保留。刷新页面不会重新提交消息。如果服务在执行期间意外中断，最后一次节点更新超过 120 秒后，查询或续聊会把未完成的轮次标记为失败，可重新发送。系统不自动重放中断的节点。
+迁移 V2（[H2](../backend/bootstart/src/main/resources/db/migration/h2/V2__workflow_chat.sql)、[PostgreSQL](../backend/bootstart/src/main/resources/db/migration/postgresql/V2__workflow_chat.sql)） 新增 `ag_chat` 和 `ag_chat_turn`。会话、问答和节点轨迹跨服务重启保留。刷新页面不会重新提交消息。如果服务在执行期间意外中断，最后一次节点更新超过 120 秒后，查询或续聊会把未完成的轮次标记为失败，可重新发送。系统不自动重放中断的节点。
 
 ## 保存和管理版本
 
@@ -61,7 +61,7 @@
 
 ## 智能体管理与节点引用
 
-[迁移 V6](../backend/bootstart/src/main/resources/db/migration/V6__agent_profiles.sql) 新增智能体配置表 `ag_agent_profile`、工具表 `ag_agent_tool`、Skill 关联表 `ag_agent_skill` 和版本引用表 `ag_revision_agent`。接口沿用管理员登录和 CSRF 校验。
+迁移 V6（[H2](../backend/bootstart/src/main/resources/db/migration/h2/V6__agent_profiles.sql)、[PostgreSQL](../backend/bootstart/src/main/resources/db/migration/postgresql/V6__agent_profiles.sql)） 新增智能体配置表 `ag_agent_profile`、工具表 `ag_agent_tool`、Skill 关联表 `ag_agent_skill` 和版本引用表 `ag_revision_agent`。接口沿用管理员登录和 CSRF 校验。
 
 | 请求 | 用途 |
 | --- | --- |
@@ -114,11 +114,11 @@
 {"id":"summarize","type":"AGENT","label":"生成摘要","value":"概括工单","x":0,"y":180,"modelId":"00000000-0000-4000-8000-000000000001"}
 ```
 
-[迁移 V3](../backend/bootstart/src/main/resources/db/migration/V3__model_profiles.sql) 新增模型配置表和版本引用表。模型配置可修改，工作流快照仅固定引用 ID。每次运行时解析全部智能体节点，缺失或停用的引用会导致请求失败。试运行和对话轨迹的 `steps[].model` 记录调用时的显示名称和模型标识。旧轨迹可能没有该字段。`GET /api/runtime` 返回系统默认模式，节点可覆盖默认配置。
+迁移 V3（[H2](../backend/bootstart/src/main/resources/db/migration/h2/V3__model_profiles.sql)、[PostgreSQL](../backend/bootstart/src/main/resources/db/migration/postgresql/V3__model_profiles.sql)） 新增模型配置表和版本引用表。模型配置可修改，工作流快照仅固定引用 ID。每次运行时解析全部智能体节点，缺失或停用的引用会导致请求失败。试运行和对话轨迹的 `steps[].model` 记录调用时的显示名称和模型标识。旧轨迹可能没有该字段。`GET /api/runtime` 返回系统默认模式，节点可覆盖默认配置。
 
 ## MCP 服务与工具引用
 
-[迁移 V4](../backend/bootstart/src/main/resources/db/migration/V4__mcp_servers.sql) 新增服务表 `ag_mcp_server` 和工作流版本引用表 `ag_revision_mcp`。管理接口沿用管理员登录和 CSRF 校验。
+迁移 V4（[H2](../backend/bootstart/src/main/resources/db/migration/h2/V4__mcp_servers.sql)、[PostgreSQL](../backend/bootstart/src/main/resources/db/migration/postgresql/V4__mcp_servers.sql)） 新增服务表 `ag_mcp_server` 和工作流版本引用表 `ag_revision_mcp`。管理接口沿用管理员登录和 CSRF 校验。
 
 | 请求 | 用途 |
 | --- | --- |
@@ -146,7 +146,7 @@
 
 ## Skill 管理与节点引用
 
-[迁移 V5](../backend/bootstart/src/main/resources/db/migration/V5__skills.sql) 新增 `ag_skill` 和 `ag_revision_skill`，管理接口沿用管理员登录和 CSRF 校验。
+迁移 V5（[H2](../backend/bootstart/src/main/resources/db/migration/h2/V5__skills.sql)、[PostgreSQL](../backend/bootstart/src/main/resources/db/migration/postgresql/V5__skills.sql)） 新增 `ag_skill` 和 `ag_revision_skill`，管理接口沿用管理员登录和 CSRF 校验。
 
 | 请求 | 用途 |
 | --- | --- |
