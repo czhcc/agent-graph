@@ -1,4 +1,4 @@
-import type { Result, Workflow } from './workflow'
+import type { Result, Workflow, ToolRef } from './workflow'
 let csrf = ''
 export async function session() {
   const res = await fetch('/api/session', {cache:'no-store'})
@@ -120,3 +120,16 @@ export function importSkills(files:File[]) {
   for (const file of files) form.append('files',file)
   return request<Skill[]>('skills/import',form)
 }
+
+export type AgentConfig = {
+  name:string; modelId?:string|null; systemPrompt:string; mcpTools:ToolRef[]; skillIds:string[]; enabled:boolean
+}
+export type AgentProfile = AgentConfig & {id:string; version:number}
+export const agents = () => request<AgentProfile[]>('agents')
+export const saveAgent = (config:AgentConfig,original?:AgentProfile) =>
+  request<AgentProfile>(original?'agents/'+original.id:'agents',
+    {...config,modelId:config.modelId||null,expectedVersion:original?.version})
+export const enableAgent = (agent:AgentProfile) =>
+  request<AgentProfile>('agents/'+agent.id+'/enabled',{expectedVersion:agent.version,enabled:!agent.enabled})
+export const deleteAgent = (agent:AgentProfile) =>
+  request<{deleted:boolean}>('agents/'+agent.id+'/delete',{expectedVersion:agent.version})

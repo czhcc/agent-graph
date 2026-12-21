@@ -86,3 +86,21 @@ test('Skill selection is limited to unique agent references, with no embedded fi
   flow.nodes[0].skillIds=ids
   assert.throws(()=>readFlow(JSON.stringify(flow)),/Skill/)
 })
+
+test('shared agents replace inline settings during export and mixed imports are rejected',()=>{
+  const editor=readFlow(json)
+  const agentId='00000000-0000-0000-0000-000000000123'
+  Object.assign(editor.nodes[2].data,{agentId,modelId:agentId,skillIds:[agentId],
+    mcpTools:[{serverId:agentId,name:'private-tool'}],value:'private-prompt'})
+  const out=writeFlow(editor.name,editor.nodes,editor.edges)
+  const agent=out.nodes[2]
+  assert.equal(agent.agentId,agentId)
+  assert.equal(agent.value,'')
+  assert.ok(!('modelId' in agent || 'skillIds' in agent || 'mcpTools' in agent))
+  assert.equal(readFlow(JSON.stringify(out)).nodes[2].data.agentId,agentId)
+  for (const change of [{agentId:'bad'},{value:'inline'},{modelId:agentId},{skillIds:[agentId]},
+    {mcpTools:[{serverId:agentId,name:'lookup'}]},{type:'START'}]) {
+    out.nodes[2]={...agent,...change}
+    assert.throws(()=>readFlow(JSON.stringify(out)),/智能体引用无效/)
+  }
+})

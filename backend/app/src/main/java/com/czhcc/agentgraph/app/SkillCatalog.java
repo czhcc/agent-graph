@@ -102,6 +102,9 @@ class SkillCatalog {
     @Transactional
     public void delete(UUID id, Long version) {
         var row = locked(id, version);
+        if (!em.createNativeQuery("select 1 from ag_agent_skill where skill_id=?1")
+                .setParameter(1, id).setMaxResults(1).getResultList().isEmpty())
+            throw new WorkflowCatalog.Problem(CONFLICT, "智能体仍引用此 Skill，请先修改智能体配置");
         if (!em.createNativeQuery("select 1 from ag_revision_skill where skill_id=?1")
                 .setParameter(1, id).setMaxResults(1).getResultList().isEmpty()) {
             throw new WorkflowCatalog.Problem(CONFLICT, "工作流版本仍引用此 Skill，可停用但不能删除");

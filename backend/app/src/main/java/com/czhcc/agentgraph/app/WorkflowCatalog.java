@@ -127,6 +127,7 @@ class WorkflowCatalog {
         require(description.length() <= 240, "版本说明不能超过 240 个字符");
         var row = new WorkflowRevision(head, mapper.writeValueAsString(flow), description, source);
         for (var node : flow.nodes()) {
+            if (node.agentId() != null) row.agentIds.add(node.agentId());
             if (node.modelId() != null) row.modelIds.add(node.modelId());
             row.skillIds.addAll(node.skillIds());
             for (var ref : node.mcpTools()) row.mcpServerIds.add(ref.serverId());

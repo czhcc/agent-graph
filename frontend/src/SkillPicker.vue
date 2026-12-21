@@ -17,14 +17,14 @@ function toggle(id:string) {
 <template>
   <div class="model-heading">
     <h3>Skill · {{selected.length}}</h3>
-    <button @click="emit('manage')" :disabled="disabled"><BookOpen/>管理 Skill</button>
+    <button type="button" @click="emit('manage')" :disabled="disabled"><BookOpen/>管理 Skill</button>
   </div>
-  <button v-for="id in unavailable" :key="id" class="remove" @click="toggle(id)" :disabled="disabled">
+  <button type="button" v-for="id in unavailable" :key="id" class="remove" @click="toggle(id)" :disabled="disabled">
     已失效 · {{skills.find(s=>s.id===id)?.name ?? id.slice(0,8)}} <X/>
   </button>
   <p v-if="!skills.some(s=>s.enabled)">暂无可用 Skill，请先导入或新建。</p>
   <template v-else>
-    <p>模型仅可按需加载此节点勾选的 Skill。</p>
+    <p>智能体可按需加载已勾选的 Skill。</p>
     <input type="search" aria-label="搜索 Skill" placeholder="搜索名称或说明" v-model.trim="query"/>
     <div class="skill-list">
       <label v-for="s in options" :key="s.id" :class="{chosen:selected.includes(s.id)}">

@@ -18,7 +18,7 @@ import static com.czhcc.agentgraph.app.WorkflowValidator.require;
 final class GraphEngine {
     record Step(String id, String label, Workflow.Type type, String input, String output,
                 String branch, long elapsedMs, String status, String model, List<McpTools.Call> toolCalls,
-                List<SkillSession.Load> skillLoads) {}
+                List<SkillSession.Load> skillLoads, String agent) {}
     record Result(String runId, String mode, String output, List<Step> steps, long elapsedMs) {}
 
     private final AgentNode agent;
@@ -107,28 +107,28 @@ final class GraphEngine {
         Map<String, Object> apply(Workflow.Node node, String text) {
             current = node.id();
             var selection = bindings.byNode().get(node.id());
-            String model = selection == null ? null : selection.label();
+            String model = selection == null ? null : selection.model().label();
+            String agentLabel = selection == null ? null : selection.agentLabel();
             var loads = new java.util.concurrent.CopyOnWriteArrayList<SkillSession.Load>();
             var calls = new java.util.concurrent.CopyOnWriteArrayList<McpTools.Call>();
             String branch = "";
             String output = text;
-            observer.accept(new Step(node.id(), node.label(), node.type(), text, "", "", 0, "RUNNING", model, List.of(), List.of()));
+            observer.accept(new Step(node.id(), node.label(), node.type(), text, "", "", 0, "RUNNING", model, List.of(), List.of(), agentLabel));
             long before = System.nanoTime();
             try {
                 switch (node.type()) {
                     case CONDITION -> branch = text.contains(node.value()) ? "yes" : "no";
                     case TEMPLATE -> output = node.value().replace("{{input}}", text);
-                    case AGENT -> output = agent.execute(selection.model(), node.value(), text, id + "-" + node.id(),
-                            history, bindings.grants().getOrDefault(node.id(), List.of()), calls,
-                            bindings.skills().getOrDefault(node.id(), List.of()), loads);
+                    case AGENT -> output = agent.execute(selection.model().model(), selection.prompt(), text,
+                            id + "-" + node.id(), history, selection.grants(), calls, selection.skills(), loads);
                     case START, END -> { }
                 }
                 if (output.length() > 16000) throw new IllegalStateException("节点输出过长");
             } catch (RuntimeException ex) {
-                observer.accept(new Step(node.id(), node.label(), node.type(), text, "", "", elapsed(before), "FAILED", model, List.copyOf(calls), List.copyOf(loads)));
+                observer.accept(new Step(node.id(), node.label(), node.type(), text, "", "", elapsed(before), "FAILED", model, List.copyOf(calls), List.copyOf(loads), agentLabel));
                 throw ex;
             }
-            var step = new Step(node.id(), node.label(), node.type(), text, output, branch, elapsed(before), "SUCCEEDED", model, List.copyOf(calls), List.copyOf(loads));
+            var step = new Step(node.id(), node.label(), node.type(), text, output, branch, elapsed(before), "SUCCEEDED", model, List.copyOf(calls), List.copyOf(loads), agentLabel);
             steps.add(step);
             observer.accept(step);
             return Map.of("text", output, "branch", branch, "finished", node.type() == Workflow.Type.END);

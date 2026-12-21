@@ -60,6 +60,9 @@ class McpCatalog {
     }
 
     private void requireUnused(UUID id) {
+        if (!em.createNativeQuery("select 1 from ag_agent_tool where server_id=?1")
+                .setParameter(1, id).setMaxResults(1).getResultList().isEmpty())
+            throw new WorkflowCatalog.Problem(CONFLICT, "智能体仍引用此服务，不能删除或更换地址、协议");
         if (!em.createNativeQuery("select 1 from ag_revision_mcp where server_id = ?1")
                 .setParameter(1, id).setMaxResults(1).getResultList().isEmpty()) {
             throw new WorkflowCatalog.Problem(CONFLICT, "工作流版本仍引用此服务，不能删除或更换地址、协议。可停用或新增服务。");

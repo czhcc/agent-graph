@@ -38,6 +38,11 @@ class WorkflowRevision {
     @Column(name = "skill_id")
     Set<UUID> skillIds = new HashSet<>();
 
+    @ElementCollection
+    @CollectionTable(name = "ag_revision_agent", joinColumns = @JoinColumn(name = "revision_id"))
+    @Column(name = "agent_id")
+    Set<UUID> agentIds = new HashSet<>();
+
     protected WorkflowRevision() {}
 
     WorkflowRevision(StoredWorkflow head, String definition, String note, Integer restoredFrom) {

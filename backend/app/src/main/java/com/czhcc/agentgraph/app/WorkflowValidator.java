@@ -25,16 +25,15 @@ final class WorkflowValidator {
             require(n != null && n.id() != null && ID.matcher(n.id()).matches(), "节点 ID 格式错误");
             require(nodes.putIfAbsent(n.id(), n) == null, "节点 ID 重复：" + n.id());
             require(n.type() != null && present(n.label(), 48), "节点类型或名称无效：" + n.id());
-            require(n.modelId() == null || n.type() == Type.AGENT, "仅智能体节点可以指定模型");
-            require(n.skillIds().isEmpty() || n.type() == Type.AGENT, "仅智能体节点可以选择 Skill");
-            require(n.skillIds().size() <= 32 && n.skillIds().stream().noneMatch(Objects::isNull)
-                    && new HashSet<>(n.skillIds()).size() == n.skillIds().size(), "每个节点最多选择 32 个不同的 Skill");
-            require(n.mcpTools().isEmpty() || n.type() == Type.AGENT, "仅智能体节点可以使用 MCP 工具");
-            require(n.mcpTools().size() <= 128, "单个智能体最多可选择 128 个工具");
-            var unique = new HashSet<ToolRef>();
-            for (var tool : n.mcpTools()) {
-                require(tool != null && tool.serverId() != null && present(tool.name(), 256) && unique.add(tool),
-                        "MCP 工具引用无效或重复：" + n.label());
+            if (n.agentId() != null) {
+                require(n.type() == Type.AGENT, "仅智能体节点可以引用智能体");
+                require(n.modelId() == null && n.mcpTools().isEmpty() && n.skillIds().isEmpty()
+                        && (n.value() == null || n.value().isEmpty()), "引用智能体时不能叠加节点独立配置：" + n.label());
+            } else if (n.type() == Type.AGENT) {
+                checkAccess(n.skillIds(), n.mcpTools(), n.label());
+            } else {
+                require(n.modelId() == null && n.mcpTools().isEmpty() && n.skillIds().isEmpty(),
+                        "仅智能体节点可以指定模型、MCP 工具和 Skill");
             }
             require(Math.abs(n.x()) <= 100000 && Math.abs(n.y()) <= 100000, "节点坐标无效");
             routes.put(n.id(), new LinkedHashMap<>());
@@ -47,7 +46,7 @@ final class WorkflowValidator {
                     require(end == null, "只能有一个结束节点");
                     end = n.id();
                 }
-                default -> require(present(n.value(), 4000), "请设置节点参数：" + n.label());
+                default -> require(n.agentId() != null || present(n.value(), 4000), "请设置节点参数：" + n.label());
             }
         }
         require(start != null && end != null, "需要一个开始节点和一个结束节点");
@@ -76,6 +75,17 @@ final class WorkflowValidator {
             require(visited.contains(n.id()), "无法从开始到达：" + n.label());
         }
         return new Plan(start, end, routes);
+    }
+
+    static void checkAccess(List<UUID> skillIds, List<ToolRef> tools, String label) {
+        require(skillIds.size() <= 32 && skillIds.stream().noneMatch(Objects::isNull)
+                && new HashSet<>(skillIds).size() == skillIds.size(), "每个智能体最多选择 32 个不同的 Skill");
+        require(tools.size() <= 128, "单个智能体最多可选择 128 个工具");
+        var unique = new HashSet<ToolRef>();
+        for (var tool : tools) {
+            require(tool != null && tool.serverId() != null && present(tool.name(), 256) && unique.add(tool),
+                    "MCP 工具引用无效或重复：" + label);
+        }
     }
 
     private static void visit(String id, Map<String, Map<String, String>> routes,

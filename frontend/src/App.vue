@@ -7,6 +7,7 @@ import { BookOpen, Plug, Cpu, LogOut, MessagesSquare, Bot, Check, FolderOpen, Sa
 import { connection, kinds, readFlow, writeFlow, usesModel, accessNotice, type ToolRef, type Card, type Kind, type Result } from './workflow'
 import { migrateAdmin } from './admin'
 import * as api from './api'
+import AgentPanel from './AgentPanel.vue'
 import SkillPanel from './SkillPanel.vue'
 import SkillPicker from './SkillPicker.vue'
 import McpPanel from './McpPanel.vue'
@@ -36,6 +37,18 @@ const message = ref('')
 const failure = ref(false)
 function notice(text: string, error = false) { message.value = text; failure.value = error }
 const base = ref<api.Binding>()
+const agentPanel = ref<{editId?:string;seed?:api.AgentConfig}>()
+const agents = ref<api.AgentProfile[]>([])
+const findAgent = (id?:string)=>agents.value.find(a=>a.id===id)
+function agentLabel(id:string) {
+  const a=findAgent(id)
+  return a ? a.name+(a.enabled?' · v'+(a.version+1):' · 已停用') : '智能体缺失 · 请重新选择'
+}
+function manage(kind:'model'|'mcp'|'skill') {
+  if (kind==='model') modelPanel.value=true
+  if (kind==='mcp') mcpPanel.value=true
+  if (kind==='skill') skillPanel.value=true
+}
 const modelPanel = ref(false)
 const skillPanel = ref(false)
 const skills = ref<api.Skill[]>([])
@@ -70,7 +83,7 @@ const focusId = ref(draft.nodes.find(n => n.data.kind === 'CONDITION')?.id ?? dr
 const active = computed(() => nodes.value.find(n => n.id === focusId.value))
 // Vue Flow can return shallow nodes. Replace the node to invalidate computed
 // snapshots and save a field edit even when the user never drags that node.
-function editable(field: 'label'|'value'|'modelId') {
+function editable(field: 'label'|'value'|'modelId'|'agentId') {
   return computed({
     get: () => active.value?.data[field] ?? '',
     set: (value: string) => {
@@ -78,6 +91,23 @@ function editable(field: 'label'|'value'|'modelId') {
         { ...node, data: { ...node.data, [field]: value } } : node)
     },
   })
+}
+const nodeAgent = editable('agentId')
+const selectedAgent = computed(()=>findAgent(nodeAgent.value))
+function saveAsAgent() {
+  const node=active.value?.data
+  if (!node) return
+  agentPanel.value={seed:{name:node.label,modelId:node.modelId,systemPrompt:node.value,enabled:true,
+    mcpTools:node.mcpTools ?? [],skillIds:node.skillIds ?? []}}
+}
+function toolLabel(tool:ToolRef) {
+  const s=servers.value.find(s=>s.id===tool.serverId)
+  return (s?.name ?? '服务缺失')+' / '+tool.name+
+    (s?.enabled && s.tools.some(t=>t.name===tool.name) ? '' : ' · 已失效')
+}
+function skillLabel(id:string) {
+  const skill=skills.value.find(s=>s.id===id)
+  return skill ? skill.name+(skill.enabled?'':' · 已停用') : 'Skill 缺失'
 }
 const nodeModel = editable('modelId')
 function setAccess(change:{mcpTools?:ToolRef[];skillIds?:string[]}) {
@@ -98,7 +128,7 @@ const flow = computed(() => writeFlow(name.value, nodes.value, edges.value))
 const json = computed(() => JSON.stringify(flow.value))
 const executed = computed(() => result.value?.steps.map(step => step.id) ?? [])
 const saved = ref(true)
-const editKey = computed(() => JSON.stringify([flow.value.nodes.map(n => [n.id,n.label,n.value,n.type,n.modelId,n.mcpTools,n.skillIds]),
+const editKey = computed(() => JSON.stringify([flow.value.nodes.map(n => [n.id,n.label,n.value,n.type,n.agentId,n.modelId,n.mcpTools,n.skillIds]),
   flow.value.edges, input.value]))
 watch(editKey, () => { result.value = undefined; message.value = '' })
 const dirty = computed(() => base.value ? json.value !== base.value.baseline : json.value !== example)
@@ -115,6 +145,7 @@ onMounted(async () => {
     models.value = await api.models()
     servers.value = await api.mcpServers()
     skills.value = await api.skills()
+    agents.value = await api.agents()
   }
   catch { notice('后端未连接，仍可编辑和导出', true) }
 })
@@ -219,7 +250,8 @@ async function submit(run: boolean) {
       result.value = undefined
       const info = await api.runtime()
       mode.value = info.mode
-      if (usesModel(flow.value,mode.value) && !window.confirm(accessNotice(flow.value,servers.value,skills.value)+'工作流可能将节点输入和提示词发送至服务端配置的模型，确认运行？')) return
+      if (flow.value.nodes.some(n=>n.agentId)) agents.value=await api.agents()
+      if (usesModel(flow.value,mode.value,agents.value) && !window.confirm(accessNotice(flow.value,servers.value,skills.value,agents.value)+'工作流可能将节点输入和提示词发送至服务端配置的模型，确认运行？')) return
       const response = await api.execute(flow.value, input.value)
       if (key === editKey.value) result.value = response
       else notice('画布已变更，请重新运行')
@@ -233,7 +265,7 @@ async function submit(run: boolean) {
 </script>
 
 <template>
-  <ChatRoom v-if="chat" :skills="skills" :servers="servers" :workflow="flow" :base="base" :dirty="dirty"
+  <ChatRoom v-if="chat" v-model:agents="agents" :skills="skills" :servers="servers" :workflow="flow" :base="base" :dirty="dirty"
     @saved="bind($event,false)" @editor="backToEditor" @logout="$emit('logout')"
     @open="bind($event,true);backToEditor()"/>
   <template v-else>
@@ -248,6 +280,7 @@ async function submit(run: boolean) {
     </button>
     <div class="actions">
       <button title="对话" class="chat-entry" @click="chat=true" :disabled="busy"><MessagesSquare/>对话</button>
+      <button title="智能体管理" aria-label="智能体管理" @click="agentPanel={}" :disabled="busy"><Bot/>智能体管理</button>
       <button title="模型管理" aria-label="模型管理" @click="modelPanel=true" :disabled="busy"><Cpu/>模型管理</button>
       <button title="MCP 服务" aria-label="MCP 服务" @click="mcpPanel=true" :disabled="busy"><Plug/>MCP 服务</button>
       <button title="Skill 管理" aria-label="Skill 管理" @click="skillPanel=true" :disabled="busy"><BookOpen/>Skill 管理</button>
@@ -261,6 +294,9 @@ async function submit(run: boolean) {
       <button title="退出登录" aria-label="退出登录" @click="$emit('logout')"><LogOut/></button>
     </div>
   </header>
+  <AgentPanel v-if="agentPanel" v-bind="agentPanel" :agents="agents" :models="models" :mode="mode"
+    :servers="servers" :skills="skills" @manage="manage" @updated="agents=$event;result=undefined"
+    @use="nodeAgent=$event" @close="agentPanel=undefined"/>
   <SkillPanel v-if="skillPanel" :skills="skills" @close="skillPanel=false"
     @updated="skills=$event;result=undefined"/>
   <McpPanel v-if="mcpPanel" :servers="servers" @close="mcpPanel=false"
@@ -291,7 +327,7 @@ async function submit(run: boolean) {
     <section class="canvas" ref="canvas" @dragover.prevent
       @drop.prevent="insert($event.dataTransfer?.getData('text/plain') as Kind, $event)">
       <VueFlow v-model:nodes="nodes" v-model:edges="edges" fit-view :fit-view-options="fitOptions"
-        :min-zoom="0.15" :max-zoom="2" :delete-key-code="(versionPanel || modelPanel || mcpPanel || skillPanel) ? null : ['Delete','Backspace']"
+        :min-zoom="0.15" :max-zoom="2" :delete-key-code="(versionPanel || agentPanel || modelPanel || mcpPanel || skillPanel) ? null : ['Delete','Backspace']"
         @connect="connect" @node-click="select($event.node.id)" @pane-click="focusId=''">
         <Background :gap="20" :size="1.1" color="#c8d0dc"/>
         <template #node-card="{id,data}">
@@ -304,7 +340,7 @@ async function submit(run: boolean) {
               <span v-else class="kind">{{catalog[data.kind].title}}</span>
             </div>
             <div class="summary">{{ data.kind==='CONDITION' ? '包含「'+data.value+'」' :
-              data.kind==='TEMPLATE' ? data.value : data.kind==='AGENT' ? modelLabel(data.modelId) : catalog[data.kind].desc }}</div>
+              data.kind==='TEMPLATE' ? data.value : data.kind==='AGENT' ? (data.agentId ? agentLabel(data.agentId) : modelLabel(data.modelId)) : catalog[data.kind].desc }}</div>
             <template v-if="data.kind==='CONDITION'">
               <div class="branches"><span>是</span><span>否</span></div>
               <Handle id="yes" type="source" :position="Position.Bottom" style="left:25%"/>
@@ -343,24 +379,53 @@ async function submit(run: boolean) {
         </template>
         <template v-else-if="active.data.kind==='AGENT'">
           <div class="model-heading">
-            <label for="node-model">大模型</label>
-            <button @click="modelPanel=true" :disabled="busy"><Cpu/>管理模型</button>
+            <label for="node-agent">使用智能体</label>
+            <button @click="agentPanel={}" :disabled="busy"><Bot/>管理智能体</button>
           </div>
-          <select v-model="nodeModel" id="node-model" :disabled="busy">
-            <option value="">{{modelLabel()}}</option>
-            <option v-if="nodeModel && !lookup(nodeModel)" disabled :value="nodeModel">模型缺失 · 请重新选择</option>
-            <option v-for="m in models" :key="m.id" :value="m.id" :disabled="!m.enabled">
-              {{modelLabel(m.id)}} · {{m.modelName}}
-            </option>
+          <select id="node-agent" v-model="nodeAgent" :disabled="busy">
+            <option value="">独立配置（仅当前节点）</option>
+            <option v-if="nodeAgent && !selectedAgent" disabled :value="nodeAgent">智能体缺失 · 请重新选择</option>
+            <option v-for="a in agents" :key="a.id" :value="a.id" :disabled="!a.enabled">{{agentLabel(a.id)}}</option>
           </select>
-          <p v-if="nodeModel && !lookup(nodeModel)?.enabled" class="model-error">请重新选择可用模型，或在模型管理中启用该配置。</p>
-          <p v-else-if="!nodeModel && mode==='demo'">演示模型仅回显上游文本，不加载 Skill 或调用工具。</p>
-          <p v-else>此节点使用 OpenAI 兼容接口。</p>
-          <label>系统提示词<textarea v-model="nodeValue" rows="5" maxlength="4000"/></label>
-          <SkillPicker :key="'skills-'+active.id" :skills="skills" :selected="active.data.skillIds ?? []" :disabled="busy"
-            @change="setAccess({skillIds:$event})" @manage="skillPanel=true"/>
-          <ToolPicker :key="active.id" :servers="servers" :selected="active.data.mcpTools ?? []" :disabled="busy"
-            @change="setAccess({mcpTools:$event})" @manage="mcpPanel=true"/>
+          <template v-if="nodeAgent">
+            <p v-if="!selectedAgent?.enabled" class="model-error">智能体缺失或已停用，请重新选择或启用。</p>
+            <div v-if="selectedAgent" class="agent-preview">
+              <div class="name-row"><b>{{agentLabel(nodeAgent)}}</b>
+                <button @click="agentPanel={editId:nodeAgent}" :disabled="busy"><Pencil/>编辑</button>
+              </div>
+              <small>大模型</small>
+              <p>{{modelLabel(selectedAgent.modelId ?? undefined)}}</p>
+              <small>系统提示词</small>
+              <p class="agent-prompt">{{selectedAgent.systemPrompt}}</p>
+              <small>MCP 工具 · {{selectedAgent.mcpTools.length}}</small>
+              <p v-for="t in selectedAgent.mcpTools" :key="t.serverId+t.name">{{toolLabel(t)}}</p>
+              <small>Skill · {{selectedAgent.skillIds.length}}</small>
+              <p v-for="id in selectedAgent.skillIds" :key="id">{{skillLabel(id)}}</p>
+            </div>
+            <p>此节点只引用智能体。修改共享配置会影响所有引用它的工作流。</p>
+          </template>
+          <template v-else>
+            <div class="model-heading">
+              <label for="node-model">大模型</label>
+              <button @click="modelPanel=true" :disabled="busy"><Cpu/>管理模型</button>
+            </div>
+            <select v-model="nodeModel" id="node-model" :disabled="busy">
+              <option value="">{{modelLabel()}}</option>
+              <option v-if="nodeModel && !lookup(nodeModel)" disabled :value="nodeModel">模型缺失 · 请重新选择</option>
+              <option v-for="m in models" :key="m.id" :value="m.id" :disabled="!m.enabled">
+                {{modelLabel(m.id)}} · {{m.modelName}}
+              </option>
+            </select>
+            <p v-if="nodeModel && !lookup(nodeModel)?.enabled" class="model-error">请重新选择可用模型，或在模型管理中启用该配置。</p>
+            <p v-else-if="!nodeModel && mode==='demo'">演示模型仅回显上游文本，不加载 Skill 或调用工具。</p>
+            <p v-else>此节点使用 OpenAI 兼容接口。</p>
+            <label>系统提示词<textarea v-model="nodeValue" rows="5" maxlength="4000"/></label>
+            <SkillPicker :key="'skills-'+active.id" :skills="skills" :selected="active.data.skillIds ?? []" :disabled="busy"
+              @change="setAccess({skillIds:$event})" @manage="skillPanel=true"/>
+            <ToolPicker :key="active.id" :servers="servers" :selected="active.data.mcpTools ?? []" :disabled="busy"
+              @change="setAccess({mcpTools:$event})" @manage="mcpPanel=true"/>
+            <button class="outline save-agent" :disabled="busy" @click="saveAsAgent"><Save/>另存为智能体</button>
+          </template>
         </template>
         <template v-else-if="active.data.kind==='TEMPLATE'">
           <label>文本模板<textarea v-model="nodeValue" rows="6" maxlength="4000"/></label>
@@ -373,7 +438,7 @@ async function submit(run: boolean) {
       <section v-else class="form test">
         <label>运行输入<textarea v-model="input" rows="4" maxlength="8000" :disabled="busy"/></label>
         <button class="primary" @click="submit(true)" :disabled="busy"><Zap/>{{busy?'执行中…':'运行工作流'}}</button>
-        <p v-if="mode==='demo' && !usesModel(flow,mode)">本地演示模型只回显输入，不访问外部服务。</p>
+        <p v-if="mode==='demo' && !usesModel(flow,mode,agents)">本地演示模型只回显输入，不访问外部服务。</p>
         <template v-if="result">
           <h3>输出结果</h3>
           <div class="output">{{result.output}}</div>
@@ -381,6 +446,7 @@ async function submit(run: boolean) {
           <details v-for="step in result.steps" :key="step.id">
             <summary><span>{{step.label}} {{step.branch==='yes'?'· 是':step.branch==='no'?'· 否':''}}</span>
               <small>{{step.elapsedMs}} ms</small></summary>
+            <p v-if="step.agent">智能体 · {{step.agent}}</p>
             <p v-if="step.model">模型 · {{step.model}}</p>
             <p v-for="(load,i) in step.skillLoads" :key="'skill-'+i">Skill · {{load.name}} v{{load.version+1}} / {{load.path}} · {{load.status==='SUCCEEDED'?'已加载':'失败'}}</p>
             <p v-for="(call,i) in step.toolCalls" :key="i">MCP · {{call.server}} / {{call.tool}} · {{call.status==='SUCCEEDED'?'成功':'失败'}} · {{call.elapsedMs}} ms</p>

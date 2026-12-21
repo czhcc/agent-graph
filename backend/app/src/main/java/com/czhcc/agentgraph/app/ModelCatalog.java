@@ -75,6 +75,9 @@ class ModelCatalog {
     @Transactional
     public void delete(UUID id, Long expected) {
         var row = locked(id, expected);
+        if (!em.createNativeQuery("select 1 from ag_agent_profile where model_id=?1")
+                .setParameter(1, id).setMaxResults(1).getResultList().isEmpty())
+            throw new WorkflowCatalog.Problem(CONFLICT, "智能体仍引用这个模型，请先修改智能体配置");
         var used = em.createNativeQuery("select 1 from ag_revision_model where model_id = ?1")
                 .setParameter(1, id).setMaxResults(1).getResultList();
         if (!used.isEmpty()) throw new WorkflowCatalog.Problem(CONFLICT, "历史版本仍引用这个模型，可将它停用");

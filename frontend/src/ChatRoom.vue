@@ -5,6 +5,7 @@ import { ArrowUp, Bot, ChevronLeft, ChevronRight, CircleCheck, CircleX, Clock3, 
 import * as api from './api'
 import { usesModel, accessNotice, type Workflow } from './workflow'
 
+const agents = defineModel<api.AgentProfile[]>('agents',{required:true})
 const props = defineProps<{skills:api.Skill[]; servers:api.McpServer[]; workflow:Workflow; base?:api.Binding; dirty:boolean}>()
 const emit = defineEmits<{ saved:[snapshot:api.Snapshot]; open:[snapshot:api.Snapshot]; editor:[]; logout:[] }>()
 const key = 'agent-graph.chat'
@@ -30,7 +31,7 @@ const mode = ref('')
 const target = computed(() => chat.value ? [chat.value.workflowId,chat.value.revision] as const :
   current.value ? [current.value.id,current.value.revision] as const : null)
 const pinned = ref<Workflow>()
-const external = computed(() => usesModel(pinned.value ?? props.workflow, mode.value))
+const external = computed(() => usesModel(pinned.value ?? props.workflow, mode.value, agents.value))
 const ready = computed(() => !!mode.value && (!target.value || !!pinned.value))
 const sidebar = ref(window.innerWidth > 900)
 const inspector = ref(window.innerWidth > 1020)
@@ -160,7 +161,9 @@ async function submitMessage(text:string) {
 async function send() {
   const text = input.value.trim()
   if (running.value || !text || !ready.value) return
-  if (external.value && !window.confirm(accessNotice(pinned.value ?? props.workflow,props.servers,props.skills)+'智能体节点可能将本轮输入、提示词和近期对话发送到配置的模型，确认发送？')) return
+  const workflow = pinned.value ?? props.workflow
+  if (workflow.nodes.some(n=>n.agentId)) agents.value=await api.agents()
+  if (external.value && !window.confirm(accessNotice(workflow,props.servers,props.skills,agents.value)+'智能体节点可能将本轮输入、提示词和近期对话发送到配置的模型，确认发送？')) return
   const result = await submitMessage(text)
   stop()
   chat.value = result.chat
@@ -282,6 +285,7 @@ onMounted(() => task(async () => {
           </summary>
           <div class="info">
             <p>{{types[step.type]}} · {{step.id}} · {{status[step.status]}}</p>
+            <p v-if="step.agent">智能体 · {{step.agent}}</p>
             <p v-if="step.model">模型 · {{step.model}}</p>
             <p v-for="(load,i) in step.skillLoads" :key="'skill-'+i">Skill · {{load.name}} v{{load.version+1}} / {{load.path}} · {{load.status==='SUCCEEDED'?'已加载':'失败'}}</p>
             <p v-for="(call,i) in step.toolCalls" :key="i" :class="{failed:call.status==='FAILED'}">

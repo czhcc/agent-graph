@@ -159,7 +159,7 @@ class ChatStore {
         if (status.equals("FAILED") && !trace.isEmpty() && trace.getLast().status().equals("RUNNING")) {
             var last = trace.getLast();
             trace.set(trace.size() - 1, new GraphEngine.Step(last.id(), last.label(), last.type(), last.input(),
-                    "", "", Duration.between(turn.updatedAt, Instant.now()).toMillis(), "FAILED", last.model(), last.toolCalls(), last.skillLoads()));
+                    "", "", Duration.between(turn.updatedAt, Instant.now()).toMillis(), "FAILED", last.model(), last.toolCalls(), last.skillLoads(), last.agent()));
         }
         turn.trace = mapper.writeValueAsString(trace);
         turn.answer = answer;

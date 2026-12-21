@@ -21,15 +21,18 @@ final class AgentNode {
     private final ModelCatalog catalog;
     private final McpCatalog mcp;
     private final SkillCatalog skills;
+    private final AgentCatalog agents;
 
     @org.springframework.beans.factory.annotation.Autowired
-    AgentNode(ModelCatalog catalog, McpCatalog mcp, SkillCatalog skills, @Value("${agent.mode:demo}") String mode,
+    AgentNode(ModelCatalog catalog, McpCatalog mcp, SkillCatalog skills, AgentCatalog agents,
+              @Value("${agent.mode:demo}") String mode,
               @Value("${agent.base-url:https://api.openai.com/v1}") String url,
               @Value("${agent.api-key:}") String key,
               @Value("${agent.model:}") String modelName) {
         this.catalog = catalog;
         this.mcp = mcp;
         this.skills = skills;
+        this.agents = agents;
         this.mode = mode;
         model = switch (mode) {
             case "demo" -> new DemoModel();
@@ -45,40 +48,40 @@ final class AgentNode {
     }
 
     AgentNode(String mode, String url, String key, String modelName) {
-        this(null, null, null, mode, url, key, modelName);
+        this(null, null, null, null, mode, url, key, modelName);
     }
 
-    record Bindings(Map<String, ModelCatalog.Selection> byNode, String mode,
-                    Map<String, List<McpCatalog.Grant>> grants,
-                    Map<String, List<SkillCatalog.Selection>> skills) {}
+    record Selection(String agentLabel, String prompt, ModelCatalog.Selection model,
+                     List<McpCatalog.Grant> grants, List<SkillCatalog.Selection> skills) {}
+    record Bindings(Map<String, Selection> byNode, String mode) {}
 
-    // Share a selection within this run only. Later edits take effect on the next invocation.
+    // Resolve each shared profile once per invocation, then give each node its own runtime.
     Bindings bind(Workflow flow) {
-        var byNode = new HashMap<String, ModelCatalog.Selection>();
-        var byId = new HashMap<UUID, ModelCatalog.Selection>();
-        var grants = new HashMap<String, List<McpCatalog.Grant>>();
-        var selected = new HashMap<String, List<SkillCatalog.Selection>>();
-        var resolved = new HashMap<UUID, SkillCatalog.Selection>();
+        var byNode = new HashMap<String, Selection>();
+        var modelsById = new HashMap<UUID, ModelCatalog.Selection>();
+        var skillsById = new HashMap<UUID, SkillCatalog.Selection>();
+        var agentsById = new HashMap<UUID, AgentCatalog.View>();
         String effective = mode;
         for (var node : flow.nodes()) {
             if (node.type() != Workflow.Type.AGENT) continue;
             try {
-                if (!node.skillIds().isEmpty()) {
-                    selected.put(node.id(), node.skillIds().stream()
-                            .map(id -> resolved.computeIfAbsent(id, skills::resolve)).toList());
-                }
-                if (!node.mcpTools().isEmpty()) grants.put(node.id(), mcp.grants(node.mcpTools()));
-                if (node.modelId() == null) {
-                    byNode.put(node.id(), new ModelCatalog.Selection("系统默认 · " + model.getModelName(), model));
-                } else {
-                    effective = "openai";
-                    byNode.put(node.id(), byId.computeIfAbsent(node.modelId(), catalog::resolve));
-                }
+                var profile = node.agentId() == null ? null : agentsById.computeIfAbsent(node.agentId(), agents::resolve);
+                var modelId = profile == null ? node.modelId() : profile.modelId();
+                var tools = profile == null ? node.mcpTools() : profile.mcpTools();
+                var skillIds = profile == null ? node.skillIds() : profile.skillIds();
+                var prompt = profile == null ? node.value() : profile.systemPrompt();
+                var label = profile == null ? null : profile.name() + " v" + (profile.version() + 1);
+                if (modelId != null) effective = "openai";
+                var selected = modelId == null ? new ModelCatalog.Selection("系统默认 · " + model.getModelName(), model)
+                        : modelsById.computeIfAbsent(modelId, catalog::resolve);
+                byNode.put(node.id(), new Selection(label, prompt, selected,
+                        tools.isEmpty() ? List.of() : mcp.grants(tools),
+                        skillIds.stream().map(id -> skillsById.computeIfAbsent(id, skills::resolve)).toList()));
             } catch (IllegalArgumentException ex) {
                 throw new IllegalArgumentException("节点“" + node.label() + "”：" + ex.getMessage());
             }
         }
-        return new Bindings(Map.copyOf(byNode), effective, Map.copyOf(grants), Map.copyOf(selected));
+        return new Bindings(Map.copyOf(byNode), effective);
     }
 
     String mode() { return mode; }

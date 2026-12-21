@@ -28,10 +28,10 @@ function toggle(serverId:string,name:string) {
 <template>
   <div class="model-heading">
     <h3>MCP 工具 · {{selected.length}}</h3>
-    <button @click="emit('manage')" :disabled="disabled"><Plug/>管理服务</button>
+    <button type="button" @click="emit('manage')" :disabled="disabled"><Plug/>管理服务</button>
   </div>
-  <p>仅勾选的工具可供此节点调用。</p>
-  <button v-for="t in unavailable" :key="t.serverId+t.name" class="missing" :disabled="disabled"
+  <p>智能体仅可调用已勾选的工具。</p>
+  <button type="button" v-for="t in unavailable" :key="t.serverId+t.name" class="missing" :disabled="disabled"
     @click="toggle(t.serverId,t.name)">已失效 · {{servers.find(s=>s.id===t.serverId)?.name||t.serverId.slice(0,8)}} / {{t.name}} <X/></button>
   <input v-if="servers.length" v-model.trim="query" type="search" aria-label="查找工具" placeholder="搜索服务、工具名或说明"/>
   <div class="picker">

@@ -178,9 +178,9 @@ footer i { height:12px; border-right:1px solid var(--line); margin:0 5px }
 @media(max-width:630px) { #app { grid-template-rows:auto auto 34px } }
 .model-heading { display:flex; justify-content:space-between; align-items:center; margin-top:18px }
 .model-heading button { font-size:12px; color:var(--teal); padding:5px; gap:4px }
-#node-model { width:100%; padding:9px; border:1px solid #d6dee7; border-radius:8px; background:white; color:inherit; font:inherit; margin-top:5px }
+#node-model,#node-agent { width:100%; padding:9px; border:1px solid #d6dee7; border-radius:8px; background:white; color:inherit; font:inherit; margin-top:5px }
 .form .model-error { color:#b7394b }
-@media(max-width:1400px) {
+@media(max-width:1650px) {
   header { padding:0 12px; gap:7px }
   .actions { gap:3px }
   .actions button { padding:8px; gap:5px }
@@ -191,21 +191,19 @@ footer i { height:12px; border-right:1px solid var(--line); margin:0 5px }
 @media(max-width:970px) {
   .actions button[title="工作流库"], .actions button[title="保存版本"] { font-size:0; gap:0 }
 }
-@media(max-width:1460px) {
-  .actions button[title$="JSON"] { font-size:0; gap:0 }
-}
-@media(max-width:1310px) {
-  .actions button[title="模型管理"],.actions button[title="工作流库"] { font-size:0; gap:0 }
-}
-@media(max-width:1050px) {
-  .actions button[title="MCP 服务"] { font-size:0; gap:0 }
-}
+.agent-preview { background:#f6f9fb; border-radius:10px; padding:12px; margin-top:12px; border:1px solid var(--line); overflow-wrap:anywhere }
+.agent-preview .name-row { display:flex; align-items:center; justify-content:space-between; color:var(--teal) }
+.agent-preview button { padding:4px; font-size:12px }
+.agent-preview small { display:block; margin-top:12px; font-weight:600 }
+.agent-preview p { margin:4px 0 0; color:inherit; line-height:1.55 }
+.agent-prompt { max-height:180px; overflow:auto; white-space:pre-wrap }
+.save-agent { width:100%; margin-top:18px; color:var(--teal) }
 @media(max-width:1550px) {
-  .actions button[title$="JSON"] { font-size:0; gap:0 }
+  .actions button[title$="JSON"], .actions button[title="工作流库"] { font-size:0; gap:0 }
 }
-@media(max-width:1420px) {
-  .actions button[title="工作流库"] { font-size:0; gap:0 }
+@media(max-width:1330px) {
+  .actions button[title="模型管理"],.actions button[title="Skill 管理"],.actions button[title="MCP 服务"] { font-size:0; gap:0 }
 }
-@media(max-width:1210px) {
-  .actions button[title="Skill 管理"],.actions button[title="MCP 服务"] { font-size:0; gap:0 }
+@media(max-width:1110px) {
+  .actions button[title="智能体管理"] { font-size:0; gap:0 }
 }

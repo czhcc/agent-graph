@@ -4,13 +4,13 @@ export const kinds = ['START', 'AGENT', 'CONDITION', 'TEMPLATE', 'END'] as const
 export type Kind = typeof kinds[number]
 export type ToolRef = {serverId:string; name:string}
 export type ToolCall = {server:string; tool:string; status:string; elapsedMs:number}
-export type Data = { kind: Kind; label: string; value: string; modelId?: string; mcpTools?:ToolRef[]; skillIds?:string[] }
+export type Data = { kind: Kind; label: string; value: string; agentId?:string; modelId?: string; mcpTools?:ToolRef[]; skillIds?:string[] }
 export type Card = Node<Data, 'card'>
 export type Link = { source: string; target: string; branch?: string | null }
 export type Workflow = {
   version: 1
   name: string
-  nodes: { id: string; type: Kind; label: string; value: string; modelId?: string | null; mcpTools?:ToolRef[]; skillIds?:string[]; x: number; y: number }[]
+  nodes: { id: string; type: Kind; label: string; value: string; agentId?: string|null; modelId?: string | null; mcpTools?:ToolRef[]; skillIds?:string[]; x: number; y: number }[]
   edges: Link[]
 }
 export type Result = {
@@ -18,7 +18,7 @@ export type Result = {
   elapsedMs: number
   mode: string
   output: string
-  steps: { id: string; label: string; type: Kind; input:string; model?:string|null; toolCalls?:ToolCall[]|null; skillLoads?:{name:string;version:number;path:string;status:string}[]|null; status:"RUNNING"|"SUCCEEDED"|"FAILED"; output: string; branch: string; elapsedMs: number }[]
+  steps: { id: string; label: string; type: Kind; input:string; agent?:string|null; model?:string|null; toolCalls?:ToolCall[]|null; skillLoads?:{name:string;version:number;path:string;status:string}[]|null; status:"RUNNING"|"SUCCEEDED"|"FAILED"; output: string; branch: string; elapsedMs: number }[]
 }
 
 export function connection({ source, target, branch }: Link): Edge {
@@ -62,9 +62,9 @@ export function readFlow(raw: string) {
     throw new Error('需要 Agent Graph v1 格式的 JSON 文件')
   }
   const ids = new Set<string>()
-  const nodes = data.nodes.map(({ id, type, label, value, x, y, modelId, mcpTools, skillIds }): Card => {
+  const nodes = data.nodes.map(({ id, type, label, value, x, y, agentId, modelId, mcpTools, skillIds }): Card => {
     if (typeof id !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_-]{0,47}$/.test(id) || ids.has(id)
-      || !kinds.includes(type) || typeof label !== 'string' || (typeof value !== 'string' && !((type==='START' || type==='END') && value == null))
+      || !kinds.includes(type) || typeof label !== 'string' || (typeof value !== 'string' && !((type==='START' || type==='END' || agentId!=null) && value == null))
       || !Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x)>100000 || Math.abs(y)>100000) {
       throw new Error('节点数据无效或 ID 重复')
     }
@@ -72,8 +72,12 @@ export function readFlow(raw: string) {
       || !uuid.test(modelId))) {
       throw new Error('智能体模型引用无效')
     }
+    if (agentId!=null && (type!=='AGENT' || typeof agentId!=='string' || !uuid.test(agentId) ||
+      value || modelId!=null || mcpTools?.length || skillIds?.length)) {
+      throw new Error('智能体引用无效，不能同时指定节点独立配置')
+    }
     ids.add(id)
-    return { id, type: 'card', position: { x, y }, data: { kind: type, label, value: value ?? '', modelId: modelId?.toLowerCase(), mcpTools:readTools(type,mcpTools), skillIds:readSkills(type,skillIds) } }
+    return { id, type: 'card', position: { x, y }, data: { kind: type, label, value: value ?? '', agentId:agentId?.toLowerCase(), modelId: modelId?.toLowerCase(), mcpTools:readTools(type,mcpTools), skillIds:readSkills(type,skillIds) } }
   })
   const edges = data.edges.map(edge => {
     if (!ids.has(edge.source) || !ids.has(edge.target) || ![undefined, null, '', 'yes', 'no'].includes(edge.branch)) {
@@ -88,10 +92,12 @@ export function writeFlow(name: string, nodes: Card[], edges: Edge[]): Workflow 
   return {
     version: 1, name,
     nodes: nodes.map(({ id, data, position }) => ({
-      id, type: data.kind, label: data.label, value: data.value, x: position.x, y: position.y,
-      ...(data.skillIds?.length ? {skillIds:[...data.skillIds]} : {}),
-      ...(data.mcpTools?.length ? {mcpTools:data.mcpTools.map(({serverId,name})=>({serverId,name}))} : {}),
-      ...(data.modelId ? {modelId:data.modelId} : {}),
+      id, type: data.kind, label: data.label, value:data.agentId ? '' : data.value, x: position.x, y: position.y,
+      ...(data.agentId ? {agentId:data.agentId} : {
+        ...(data.skillIds?.length ? {skillIds:[...data.skillIds]} : {}),
+        ...(data.mcpTools?.length ? {mcpTools:data.mcpTools.map(({serverId,name})=>({serverId,name}))} : {}),
+        ...(data.modelId ? {modelId:data.modelId} : {}),
+      }),
     })),
     edges: edges.map(({ source, target, sourceHandle }) =>
       sourceHandle ? { source, target, branch: sourceHandle } : { source, target }),
@@ -99,16 +105,24 @@ export function writeFlow(name: string, nodes: Card[], edges: Edge[]): Workflow 
 }
 
 
-export function usesModel(flow: Workflow, defaultMode: string) {
-  return flow.nodes.some(n => n.type === 'AGENT' && (n.modelId || defaultMode === 'openai'))
+type AgentAccess = {id:string; name:string; modelId?:string|null; mcpTools:ToolRef[]; skillIds:string[]}
+
+export function usesModel(flow: Workflow, defaultMode: string, agents:AgentAccess[] = []) {
+  return flow.nodes.some(n => n.type === 'AGENT' && (n.modelId || defaultMode === 'openai' || (n.agentId && agents.find(a=>a.id===n.agentId)?.modelId)))
 }
 
-export function accessNotice(flow:Workflow, servers:{id:string; name:string}[], skills:{id:string;name:string}[]) {
+export function accessNotice(flow:Workflow, servers:{id:string; name:string}[], skills:{id:string;name:string}[], agents:AgentAccess[] = []) {
+  const nodes = flow.nodes.map(n=>{
+    if (!n.agentId) return n
+    const agent = agents.find(a=>a.id===n.agentId)
+    if (!agent) throw new Error('智能体缺失，请重新选择')
+    return {label:n.label+'（'+agent.name+'）',skillIds:agent.skillIds,mcpTools:agent.mcpTools}
+  })
   const labels = new Map(servers.map(s => [s.id, s.name]))
-  const names = flow.nodes.flatMap(n => n.mcpTools?.map(t =>
+  const names = nodes.flatMap(n => n.mcpTools?.map(t =>
     n.label+' → '+(labels.get(t.serverId) ?? t.serverId)+' / '+t.name) ?? [])
   const skillNames = new Map(skills.map(s=>[s.id,s.name]))
-  const available = flow.nodes.flatMap(n=>n.skillIds?.map(id=>n.label+' → '+(skillNames.get(id) ?? id)) ?? [])
+  const available = nodes.flatMap(n=>n.skillIds?.map(id=>n.label+' → '+(skillNames.get(id) ?? id)) ?? [])
   const notice = available.length ? '模型可读取 Skill 正文及参考文件（'+available.join('、')+'）。' : ''
   return notice + (names.length ? '流程已授权 MCP 工具（'+[...new Set(names)].join('、')+'），模型可能向服务发送参数并执行操作。' : '')
 }
