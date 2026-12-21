@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "name": "设备故障分流",
+  "nodes": [
+    {"id":"start","type":"START","label":"接收工单","value":"","x":160,"y":0},
+    {"id":"route","type":"CONDITION","label":"判断紧急程度","value":"停机","x":160,"y":134},
+    {"id":"review","type":"AGENT","label":"故障研判","value":"你是设备运维助手。请根据工单描述，用两句话概括影响范围和需要人工确认的信息，避免推测未知事实。","x":0,"y":308},
+    {"id":"regular","type":"TEMPLATE","label":"生成普通工单","value":"待排查 · {{input}}","x":320,"y":308},
+    {"id":"end","type":"END","label":"返回处理结果","value":"","x":160,"y":450}
+  ],
+  "edges": [
+    {"source":"start","target":"route"},
+    {"source":"route","target":"review","branch":"yes"},
+    {"source":"route","target":"regular","branch":"no"},
+    {"source":"review","target":"end"},
+    {"source":"regular","target":"end"}
+  ]
+}
