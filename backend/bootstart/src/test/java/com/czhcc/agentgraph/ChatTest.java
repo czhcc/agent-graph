@@ -28,6 +28,47 @@ class ChatTest {
     void close() { client.close(); }
 
     @Test
+    void directChatTracksAgentAndKeepsHistoryAfterRemoval() throws Exception {
+        csrf = TestLogin.login(client, port);
+        var profile = api("agents", Map.of("name","独立会话助手","enabled",true,"systemPrompt","简要回答"),201);
+        var id = profile.get("id").asString();
+        var flows = api("workflows", null, 200);
+        api("chats", Map.of("agentId",id,"input",""),400);
+        api("chats", Map.of("agentId",id,"workflowId",id,"revision",1,"input","冲突"),400);
+        api("chats", Map.of("agentId",id,"revision",1,"input","冲突"),400);
+        api("chats", Map.of("agentId",java.util.UUID.randomUUID(),"input","不存在"),400);
+        var first = api("chats", Map.of("agentId",id,"input","第一问"),202);
+        var chat = first.get("chat");
+        assertEquals("AGENT",chat.get("kind").asString());
+        assertEquals(id,chat.get("agentId").asString());
+        assertEquals("独立会话助手",chat.get("agentName").asString());
+        assertTrue(chat.get("workflowId").isNull());
+        String path = "chats/" + chat.get("id").asString();
+        var result = finished(path,first);
+        assertEquals(1,result.get("steps").size());
+        var step = result.get("steps").get(0);
+        assertEquals("AGENT",step.get("type").asString());
+        assertEquals("独立会话助手 v1",step.get("agent").asString());
+        assertTrue(step.get("model").asString().contains("offline-echo"));
+        assertEquals("第一问",step.get("input").asString());
+        assertEquals("【演示回显】第一问",step.get("output").asString());
+        api(path+"/turns", Map.of("expectedTurn",0,"input","并发"),409);
+        api("agents/"+id,Map.of("name","新名称","enabled",true,"expectedVersion",0,"systemPrompt","简洁作答"),200);
+        var second = api(path+"/turns",Map.of("expectedTurn",1,"input","接着说"),202);
+        var more = finished(path,second);
+        assertEquals(1,more.get("message").get("contextSize").asInt());
+        assertEquals("新名称 v2",more.get("steps").get(0).get("agent").asString());
+        api("agents/"+id+"/enabled",Map.of("enabled",false,"expectedVersion",1),200);
+        api(path+"/turns", Map.of("expectedTurn",2,"input","不应执行"),400);
+        api("chats", Map.of("agentId",id,"input","已停用"),400);
+        api("agents/"+id+"/delete",Map.of("expectedVersion",2),200);
+        api(path+"/turns", Map.of("expectedTurn",2,"input","已删除"),400);
+        assertEquals(2,api(path,null,200).get("messages").size());
+        assertEquals(result,finished(path,first));
+        assertEquals(flows,api("workflows",null,200));
+    }
+
+    @Test
     void protectsHistoryAndRequiresCsrfForWrites() throws Exception {
         api("chats", null, 401);
         api("workflows", null, 401);

@@ -66,8 +66,10 @@ export const restoreVersion = (base: Binding, revision: number) =>
 export const setArchived = (entry: Entry) =>
   request<Entry>(`workflows/${entry.id}/${entry.archived ? 'unarchive' : 'archive'}`, { expectedRevision: entry.revision })
 
-export type Chat = { id:string; workflowId:string; workflowName:string; revision:number; title:string;
-  turnCount:number; updatedAt:string }
+export type Chat = { id:string; title:string; turnCount:number; updatedAt:string } & (
+  | { kind:'WORKFLOW'; workflowId:string; workflowName:string; revision:number }
+  | { kind:'AGENT'; agentId:string; agentName:string }
+)
 export type Status = 'WAITING'|'RUNNING'|'SUCCEEDED'|'FAILED'
 export type Message = {id:string; turnNumber:number; question:string; answer:string; intermediate?:string; status:Status;
   mode:string; contextSize:number; elapsedMs:number; createdAt:string}
@@ -79,6 +81,8 @@ export const chatHistory = (id:string,before?:number) =>
 export const trace = (id:string,turn:string) => request<Trace>(`chats/${id}/turns/${turn}`)
 export const startChat = (workflowId:string,revision:number,input:string) =>
   request<Accepted>('chats',{workflowId,revision,input})
+export const startAgentChat = (agentId:string,input:string) =>
+  request<Accepted>('chats',{agentId,input})
 export const send = (chat:Chat,input:string) =>
   request<Accepted>(`chats/${chat.id}/turns`,{expectedTurn:chat.turnCount,input})
 

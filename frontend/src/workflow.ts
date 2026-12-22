@@ -134,15 +134,20 @@ export function accessNotice(flow:Workflow, servers:{id:string; name:string}[], 
     if (!agent) throw new Error('智能体缺失，请重新选择')
     return {label:n.label+'（'+agent.name+'）',skillIds:agent.skillIds,mcpTools:agent.mcpTools}
   })
+  const direct = flow.nodes.filter(n=>n.type==='HTTP').map(n=>n.config?.url).join('、')
+  const nested = flow.nodes.some(n=>n.config?.workflowId) ? '子工作流可能调用模型或外部服务。' : ''
+  return nested + (direct ? '将请求 '+direct+'。' : '') + grantNotice(nodes,servers,skills)
+}
+
+export function grantNotice(nodes:{label:string; mcpTools?:ToolRef[]; skillIds?:string[]}[],
+                            servers:{id:string; name:string}[], skills:{id:string;name:string}[]) {
   const labels = new Map(servers.map(s => [s.id, s.name]))
   const names = nodes.flatMap(n => n.mcpTools?.map(t =>
     n.label+' → '+(labels.get(t.serverId) ?? t.serverId)+' / '+t.name) ?? [])
   const skillNames = new Map(skills.map(s=>[s.id,s.name]))
   const available = nodes.flatMap(n=>n.skillIds?.map(id=>n.label+' → '+(skillNames.get(id) ?? id)) ?? [])
   const notice = available.length ? '模型可读取 Skill 正文及参考文件（'+available.join('、')+'）。' : ''
-  const direct = flow.nodes.filter(n=>n.type==='HTTP').map(n=>n.config?.url).join('、')
-  const nested = flow.nodes.some(n=>n.config?.workflowId) ? '子工作流可能调用模型或外部服务。' : ''
-  return nested + (direct ? '将请求 '+direct+'。' : '') + notice + (names.length ? '流程已授权 MCP 工具（'+[...new Set(names)].join('、')+'），可能直接或由模型向服务发送参数并执行操作。' : '')
+  return notice + (names.length ? '已授权 MCP 工具（'+[...new Set(names)].join('、')+'），可能直接或由模型向服务发送参数并执行操作。' : '')
 }
 
 // Follow actual edges, independent of node positions or creation order.

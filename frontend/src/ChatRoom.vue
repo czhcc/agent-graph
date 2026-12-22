@@ -4,7 +4,7 @@ import { ArrowUp, Bot, ChevronLeft, ChevronRight, CircleCheck, CircleX, Clock3, 
   ListTree, LoaderCircle, MessagesSquare, PanelLeft, Plus, Workflow as Graph, X } from '@lucide/vue'
 import * as api from './api'
 import { catalog } from './nodes'
-import { externalAccess, accessNotice, type Workflow } from './workflow'
+import { externalAccess, accessNotice, grantNotice, type Workflow } from './workflow'
 
 const agents = defineModel<api.AgentProfile[]>('agents',{required:true})
 const props = defineProps<{models:api.ModelProfile[]; skills:api.Skill[]; servers:api.McpServer[]; workflow:Workflow; base?:api.Binding; dirty:boolean}>()
@@ -18,10 +18,18 @@ const messages = ref<api.Message[]>([])
 const earlier = ref(false)
 const flows = ref<api.Entry[]>([])
 const selected = ref('')
-const current = computed(() => flows.value.find(w => w.id === selected.value))
-const needsSave = computed(() => !chat.value && !current.value && (!props.base || props.dirty))
-const name = computed(() => chat.value?.workflowName ?? current.value?.name ?? props.workflow.name)
-const version = computed(() => chat.value?.revision ?? current.value?.revision ?? props.base?.revision)
+const kind = ref<api.Chat['kind']>('WORKFLOW')
+const selectedAgent = ref('')
+const direct = computed(() => kind.value==='AGENT')
+const agent = computed(() => agents.value.find(a=>a.id===selectedAgent.value))
+const current = computed(() => direct.value ? undefined : flows.value.find(w=>w.id===selected.value))
+const needsSave = computed(() => !direct.value && !chat.value && !current.value && (!props.base || props.dirty))
+const name = computed(() => {
+  if (chat.value) return chat.value.kind==='AGENT' ? chat.value.agentName : chat.value.workflowName
+  if (direct.value) return agent.value?.name ?? '选择智能体'
+  return current.value?.name ?? props.workflow.name
+})
+const version = computed(() => chat.value?.kind==='WORKFLOW' ? chat.value.revision : current.value?.revision ?? props.base?.revision)
 const trace = ref<api.Trace>()
 const input = ref('')
 const scroller = ref<HTMLElement>()
@@ -29,22 +37,33 @@ const composer = ref<HTMLTextAreaElement>()
 const pending = ref(false)
 const error = ref('')
 const mode = ref('')
-const target = computed(() => chat.value ? [chat.value.workflowId,chat.value.revision] as const :
+const target = computed(() => chat.value?.kind==='WORKFLOW' ? [chat.value.workflowId,chat.value.revision] as const :
   current.value ? [current.value.id,current.value.revision] as const : null)
 const pinned = ref<Workflow>()
-const modelInfo = computed(()=>{
-  const nodes=(pinned.value ?? props.workflow).nodes.filter(n=>n.type==='AGENT'||n.type==='LLM')
-  if (nodes.length!==1 || !ready.value) return ''
-  const node=nodes[0]!
-  const agent=agents.value.find(a=>a.id===node.agentId)
-  if (node.agentId && !agent?.enabled) return '引用的智能体缺失或已停用'
-  const id=agent ? agent.modelId : node.modelId
+const ready = computed(() => !!mode.value && (direct.value ? !!agent.value?.enabled : !target.value || !!pinned.value))
+const unavailable = computed(() => direct.value && !!selectedAgent.value && !agent.value?.enabled)
+function modelLabel(id?:string|null) {
   if (!id) return mode.value==='demo' ? '当前为演示回显，请在智能体或节点配置中选择模型。' : '使用系统默认模型'
   const model=props.models.find(m=>m.id===id)
   return model?.enabled ? '使用模型 · '+model.name+' / '+model.modelName : '引用的模型缺失或已停用'
+}
+const modelInfo = computed(()=>{
+  if (!ready.value) return ''
+  if (direct.value) return modelLabel(agent.value?.modelId)
+  const nodes=(pinned.value ?? props.workflow).nodes.filter(n=>n.type==='AGENT'||n.type==='LLM')
+  if (nodes.length!==1) return ''
+  const node=nodes[0]!
+  const profile=agents.value.find(a=>a.id===node.agentId)
+  if (node.agentId && !profile?.enabled) return '引用的智能体缺失或已停用'
+  return modelLabel(profile ? profile.modelId : node.modelId)
 })
-const external = computed(() => externalAccess(pinned.value ?? props.workflow, mode.value, agents.value))
-const ready = computed(() => !!mode.value && (!target.value || !!pinned.value))
+const external = computed(() => direct.value ? !!agent.value?.modelId || mode.value==='openai'
+  : externalAccess(pinned.value ?? props.workflow, mode.value, agents.value))
+function switchKind(next:api.Chat['kind']) {
+  if (chat.value || pending.value) return
+  error.value=''
+  kind.value=next
+}
 const sidebar = ref(window.innerWidth > 900)
 const inspector = ref(window.innerWidth > 1020)
 const running = computed(() => messages.value.at(-1)?.status === 'RUNNING')
@@ -102,6 +121,7 @@ function fresh() {
   stop()
   sessionStorage.removeItem(key)
   chat.value = undefined
+  if (!agent.value?.enabled) selectedAgent.value=''
   gate.value=undefined
   trace.value = undefined
   messages.value = []
@@ -135,6 +155,8 @@ async function open(id:string, preserveInput=false) {
   fresh()
   input.value = draft
   sessionStorage.setItem(key,id)
+  kind.value = data.chat.kind
+  selectedAgent.value = data.chat.kind==='AGENT' ? data.chat.agentId : ''
   chat.value = data.chat
   messages.value = data.messages
   earlier.value = data.hasEarlier
@@ -160,11 +182,13 @@ async function inspect(message:api.Message) {
   } catch (e) { if (serial === inspecting) error.value = (e as Error).message }
 }
 async function openCanvas() {
+  if (chat.value?.kind!=='WORKFLOW') return
   if (props.dirty && !window.confirm('打开会话对应的版本会替换当前画布，是否继续？')) return
-  emit('open',await api.openVersion(chat.value!.workflowId,chat.value!.revision))
+  emit('open',await api.openVersion(chat.value.workflowId,chat.value.revision))
 }
 async function submitMessage(text:string) {
   if (chat.value) return api.send(chat.value,text)
+  if (direct.value) return api.startAgentChat(selectedAgent.value,text)
   if (current.value) return api.startChat(current.value.id,current.value.revision,text)
   if (props.base && !props.dirty) return api.startChat(props.base.id,props.base.revision,text)
   const saved = await api.saveWorkflow(props.workflow,'从画布发起对话',props.base)
@@ -192,8 +216,14 @@ async function send() {
     return
   }
   const workflow = pinned.value ?? props.workflow
-  if (workflow.nodes.some(n=>n.agentId)) agents.value=await api.agents()
-  if (external.value && !window.confirm(accessNotice(workflow,props.servers,props.skills,agents.value)+'流程可能将输入、提示词和近期对话发送到外部服务，确认发送？')) return
+  if (direct.value || workflow.nodes.some(n=>n.agentId)) agents.value=await api.agents()
+  if (unavailable.value) return
+  if (external.value) {
+    const notice = direct.value
+      ? grantNotice([{...agent.value!, label:agent.value!.name}], props.servers, props.skills)
+      : accessNotice(workflow,props.servers,props.skills,agents.value)
+    if (!window.confirm(notice+'可能将输入、提示词和近期对话发送到外部服务，确认发送？')) return
+  }
   const result = await submitMessage(text)
   stop()
   chat.value = result.chat
@@ -213,6 +243,7 @@ function keydown(event:KeyboardEvent) {
 }
 onMounted(() => task(async () => {
   mode.value = (await api.runtime()).mode
+  agents.value = await api.agents()
   await loadList(0)
   for (let i=0; ;i++) {
     const part = await api.listWorkflows(false,i)
@@ -238,7 +269,9 @@ onMounted(() => task(async () => {
       <div class="entries">
         <button v-for="item in list" :key="item.id" :class="{active:item.id===chat?.id}"
           :disabled="pending" @click="task(()=>open(item.id))">
-          <b>{{item.title}}</b><small>{{item.workflowName}} · V{{item.revision}}</small>
+          <b>{{item.title}}</b>
+          <small v-if="item.kind==='AGENT'" class="source agent"><Bot/>智能体 · {{item.agentName}}</small>
+          <small v-else class="source"><Graph/>工作流 · {{item.workflowName}} · V{{item.revision}}</small>
           <small>{{date(item.updatedAt)}} · {{item.turnCount}} 轮</small>
         </button>
         <p v-if="!pending&&!list.length">发送第一条消息后，对话将自动保存在这里。</p>
@@ -250,24 +283,48 @@ onMounted(() => task(async () => {
       </div>
     </aside>
     <section class="center">
-      <div class="top">
+      <div class="top chat-top">
         <button @click="sidebar=!sidebar" title="历史对话" aria-label="历史对话"><PanelLeft/></button>
-        <button @click="emit('editor')" :disabled="pending"><Graph/>流程设计</button>
-        <select v-if="!chat" v-model="selected" aria-label="选择工作流" :disabled="pending">
-          <option value="">当前画布 · {{workflow.name}}{{needsSave?' · 待保存':' · V'+version}}</option>
-          <option v-for="w in flows" :key="w.id" :value="w.id">{{w.name}} · V{{w.revision}} · {{w.id.slice(0,6)}}</option>
-        </select>
+        <template v-if="!chat">
+          <div class="modes" role="group" aria-label="对话方式">
+            <button :aria-pressed="direct" :disabled="pending" @click="switchKind('AGENT')"><Bot/>智能体</button>
+            <button :aria-pressed="!direct" :disabled="pending" @click="switchKind('WORKFLOW')"><Graph/>工作流</button>
+          </div>
+          <select v-if="direct" v-model="selectedAgent" aria-label="选择智能体" :disabled="pending" @change="error=''">
+            <option value="">请选择智能体</option>
+            <option v-for="a in agents" :key="a.id" :value="a.id" :disabled="!a.enabled">
+              {{a.name}}{{a.enabled?'':'（已停用）'}}
+            </option>
+          </select>
+          <select v-else v-model="selected" aria-label="选择工作流" :disabled="pending" @change="error=''">
+            <option value="">当前画布 · {{workflow.name}}{{needsSave?' · 待保存':' · V'+version}}</option>
+            <option v-for="w in flows" :key="w.id" :value="w.id">{{w.name}} · V{{w.revision}} · {{w.id.slice(0,6)}}</option>
+          </select>
+        </template>
+        <div v-else-if="direct" class="agent-title"><Bot/><b>{{name}}</b></div>
         <button v-else class="flow-link" title="在画布打开本次对话的工作流版本" @click="task(openCanvas)" :disabled="pending">
-          <b>{{name}}</b> V{{version}}
+          <Graph/><b>{{name}}</b> V{{version}}
         </button>
-        <button class="toggle" :class="{active:inspector}" @click="inspector=!inspector" aria-label="节点调试"><ListTree/>调试</button>
+        <button class="toggle" :class="{active:inspector}" @click="inspector=!inspector" aria-label="运行调试"><ListTree/>调试</button>
+        <button v-if="!direct" class="design" @click="emit('editor')" :disabled="pending" title="流程设计" aria-label="流程设计"><Graph/><span>流程设计</span></button>
+        <button v-if="!sidebar" title="新对话" aria-label="新对话" @click="fresh" :disabled="pending"><Plus/></button>
       </div>
       <div class="thread" ref="scroller">
         <div class="welcome" v-if="!chat">
-          <span><MessagesSquare/></span>
+          <span><Bot v-if="direct"/><Graph v-else/></span>
           <h1>{{name}}</h1>
-          <p>{{modelInfo || '输入消息，沿工作流执行一轮对话。'}}</p>
-          <p>{{needsSave?'首次发送会先保存当前画布。':'对话将固定使用 V'+version+'，每轮都可以回看节点轨迹。'}}</p>
+          <template v-if="direct">
+            <p v-if="!agent">{{agents.some(a=>a.enabled)?'在上方选择智能体，即可直接开始对话。':'暂无可用智能体，请先到「智能体管理」新建或启用。'}}</p>
+            <template v-else>
+              <p>{{modelInfo}}</p>
+              <div class="grants"><small>配置 v{{agent.version+1}}</small><small>MCP 工具 · {{agent.mcpTools.length}}</small><small>Skill · {{agent.skillIds.length}}</small></div>
+              <p>每轮使用智能体的最新配置，对话和调试记录自动保存。</p>
+            </template>
+          </template>
+          <template v-else>
+            <p>{{modelInfo || '输入消息，沿工作流执行一轮对话。'}}</p>
+            <p>{{needsSave?'首次发送会先保存当前画布。':'对话将固定使用 V'+version+'，每轮都可以回看节点轨迹。'}}</p>
+          </template>
         </div>
         <button class="older" v-if="earlier" @click="task(older)" :disabled="pending">查看更早的消息</button>
         <article v-for="m in messages" :key="m.id">
@@ -275,9 +332,9 @@ onMounted(() => task(async () => {
           <div class="assistant">
             <span class="avatar"><Bot/></span>
             <div>
-              <h3>工作流回复 <small>{{date(m.createdAt)}}</small></h3>
+              <h3>{{direct?'智能体回复':'工作流回复'}} <small>{{date(m.createdAt)}}</small></h3>
               <div class="intermediate" v-if="m.intermediate&&m.intermediate!==m.answer">{{m.intermediate}}</div>
-            <div class="answer" :class="{failed:m.status==='FAILED'}">{{m.answer||'工作流执行中…'}}</div>
+            <div class="answer" :class="{failed:m.status==='FAILED'}">{{m.answer||(direct?'智能体回复中…':'工作流执行中…')}}</div>
               <button class="inspect" :class="{active:trace?.message.id===m.id&&inspector}" @click="inspect(m)">
                 <ListTree/>第 {{m.turnNumber}} 轮 · {{status[m.status]}} · {{m.elapsedMs}} ms <ChevronRight/>
               </button>
@@ -293,11 +350,12 @@ onMounted(() => task(async () => {
           <button class="primary" :disabled="pending" @click="task(()=>resume('yes'))">通过</button>
           <button class="outline" :disabled="pending" @click="task(()=>resume('no'))">驳回</button>
         </div>
+        <div v-else-if="unavailable" class="unavailable">智能体已停用或删除，历史和调试记录仍可查看。<button @click="fresh">重新选择</button></div>
         <form v-else @submit.prevent="task(send)">
           <textarea ref="composer" aria-label="对话消息" rows="2" maxlength="8000" v-model="input" :disabled="pending"
             placeholder="输入消息，Enter 发送，Shift + Enter 换行" @keydown.enter="keydown"/>
           <div class="bar">
-            <small>{{!ready?'正在读取流程…':waiting?'等待补充信息':external?'可能访问外部服务':'本地运行 · 演示模式'}}</small>
+            <small>{{!ready?(direct?'请选择智能体':'正在读取流程…'):waiting?'等待补充信息':external?'可能访问外部服务':'本地运行 · 演示模式'}}</small>
             <button type="submit" class="primary" :disabled="pending||running||!input.trim()||!ready">
               {{running?'执行中':waiting?'继续执行':needsSave?'保存并发送':'发送'}}<ArrowUp/>
             </button>
@@ -306,13 +364,13 @@ onMounted(() => task(async () => {
       </div>
     </section>
     <aside class="debug" v-if="inspector">
-      <div class="top"><ListTree/><h2>节点调试</h2><button aria-label="关闭调试" @click="inspector=false"><X/></button></div>
+      <div class="top"><ListTree/><h2>{{direct?'智能体调试':'节点调试'}}</h2><button aria-label="关闭调试" @click="inspector=false"><X/></button></div>
       <div v-if="trace" class="log">
         <h3>第 {{trace.message.turnNumber}} 轮 · {{status[trace.message.status]}}<small><Clock3/> {{trace.message.elapsedMs}} ms</small></h3>
-        <p>V{{version}} · {{trace.message.mode}} · 历史上下文 {{trace.message.contextSize}} 轮</p>
+        <p>{{direct?'智能体':'V'+version}} · {{trace.message.mode}} · 历史上下文 {{trace.message.contextSize}} 轮</p>
         <p class="mono">Run ID · {{trace.message.id}}</p>
         <p class="failed" v-if="trace.message.status==='FAILED'">{{trace.message.answer}}</p>
-        <details v-for="step in trace.steps" :key="trace.message.id+step.id" :class="step.type" :open="step.status==='FAILED'">
+        <details v-for="step in trace.steps" :key="trace.message.id+step.id" :class="step.type" :open="direct || step.status==='FAILED'">
           <summary>
             <CircleCheck v-if="step.status==='SUCCEEDED'"/><CircleX v-else-if="step.status==='FAILED'" class="failed"/><LoaderCircle v-else/>
             <b>{{step.label}}</b><small>{{step.status==='RUNNING'?'执行中':step.elapsedMs+' ms'}}</small>
@@ -330,9 +388,9 @@ onMounted(() => task(async () => {
             <template v-if="step.status==='SUCCEEDED'"><h4>输出</h4><pre>{{step.output}}</pre></template>
           </div>
         </details>
-        <p v-if="trace.steps.length">点击节点查看输入、输出与分支。</p>
+        <p v-if="!direct&&trace.steps.length">点击节点查看输入、输出与分支。</p>
       </div>
-      <div class="empty" v-else><ListTree/><p>发送消息后，这里会按执行顺序显示节点状态、输入输出和耗时。</p></div>
+      <div class="empty" v-else><ListTree/><p v-if="direct">发送后可查看本轮的模型、工具调用、Skill 加载、输入输出和耗时。</p><p v-else>发送消息后，这里会按执行顺序显示节点状态、输入输出和耗时。</p></div>
     </aside>
   </div>
 </template>
@@ -356,7 +414,33 @@ onMounted(() => task(async () => {
 .pages { justify-content:center }
 .avatar,.welcome span { display:grid; place-items:center; width:32px; height:32px; border-radius:10px; background:var(--soft); color:var(--teal); font-weight:600; flex:none }
 .toggle,.debug .top button,.compact { margin-left:auto }
-.center { flex:1 }
+.center { flex:1; container-type:inline-size }
+.source svg { width:14px; height:14px; vertical-align:-3px; margin-right:4px }
+.source.agent { color:#7653bf }
+.modes,.agent-title,.grants { display:flex; align-items:center; gap:6px }
+.modes { background:#eef2f6; padding:3px; border-radius:10px; gap:1px }
+.chat-top .modes button { font-size:13px; padding:7px 10px; gap:5px; color:#627487 }
+.modes button[aria-pressed=true] { background:white; color:var(--teal); font-weight:600; box-shadow:0 1px 4px #24456315 }
+.agent-title { min-width:0; color:#6848b2 }
+.agent-title b { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.agent-title svg,.flow-link svg { flex:none; width:18px }
+.grants { flex-wrap:wrap; justify-content:center; margin:6px auto }
+.grants small { background:#f1f5f8; border-radius:6px; padding:4px 9px }
+.unavailable { color:var(--muted); padding:12px; background:#f7f8fa; border-radius:10px }
+.unavailable button { color:var(--teal) }
+.chat-top select { flex:1; max-width:360px }
+@container (max-width:650px) {
+  .design span { display:none }
+  .chat-top .modes button { padding:7px 8px }
+}
+@container (max-width:500px) {
+  .center .chat-top { flex-wrap:wrap; padding:8px; height:auto; gap:3px }
+  .chat-top select { order:1; flex-basis:100%; max-width:none }
+  .agent-title,.chat-top .flow-link { flex:1 }
+  .chat-top .modes svg { display:none }
+  .center .chat-top button { padding:6px; font-size:12px }
+  .center .welcome { padding-inline:0 }
+}
 .top { height:68px; padding:0 14px; border-bottom:1px solid var(--line); flex:none; gap:5px }
 .top button { padding:9px }
 .flow-link,select { min-width:0; padding:8px; background:#f4f7fa; border-radius:8px; border:none; color:#34455c; font:inherit; font-size:13px; cursor:pointer }

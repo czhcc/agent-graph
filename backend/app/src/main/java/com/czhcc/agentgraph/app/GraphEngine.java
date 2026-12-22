@@ -97,6 +97,31 @@ final class GraphEngine {
         }
     }
 
+    // Direct chat executes one ReAct agent without compiling or saving a workflow.
+    Result runAgent(AgentNode.Direct direct, String input, String id, List<AgentNode.Exchange> history,
+                    Consumer<Step> observer) {
+        var selected = direct.selection();
+        var calls = new CopyOnWriteArrayList<McpTools.Call>();
+        var loads = new CopyOnWriteArrayList<SkillSession.Load>();
+        var model = selected.model().label();
+        long started = System.nanoTime();
+        observer.accept(new Step("agent", direct.name(), Type.AGENT, input, "", "", 0, "RUNNING",
+                model, List.of(), List.of(), selected.agentLabel()));
+        String answer;
+        try {
+            answer = agent.execute(selected.model().model(), selected.prompt(), input, id, history,
+                    selected.grants(), calls, selected.skills(), loads);
+            Variables.limit(answer.length());
+        } catch (RuntimeException ex) {
+            observer.accept(new Step("agent", direct.name(), Type.AGENT, input, "", "", elapsed(started),
+                    "FAILED", model, List.copyOf(calls), List.copyOf(loads), selected.agentLabel()));
+            throw new ExecutionFailure("agent", ex);
+        }
+        var step = new Step("agent", direct.name(), Type.AGENT, input, answer, "", elapsed(started),
+                "SUCCEEDED", model, List.copyOf(calls), List.copyOf(loads), selected.agentLabel());
+        return new Result(id, direct.mode(), answer, List.of(step), step.elapsedMs());
+    }
+
     // An immutable revision and server-owned completed steps form the checkpoint.
     private static final class Execution {
         final long started = System.nanoTime();

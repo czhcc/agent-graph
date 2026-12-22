@@ -12,6 +12,7 @@ test('shared agents apply their own models, instructions and grants in runs and 
   const catalog='台账'+suffix
   const seen:{model:string;prompt:string;tools:string[]}[]=[]
   const calls:string[]=[]
+  const inputs:string[][]=[]
   const server=createServer(async(req,res)=>{
     if (req.method!=='POST') {res.writeHead(405).end();return}
     let raw=''
@@ -33,6 +34,14 @@ test('shared agents apply their own models, instructions and grants in runs and 
     }
     const {model,messages,tools=[]}=body
     const prompt=messages[0].content
+    const questions=messages.filter((m:{role:string})=>m.role==='user').map((m:{content:string})=>m.content)
+    inputs.push(questions)
+    if (questions.at(-1)==='oversize') {
+      json({id:'long',object:'chat.completion',created:123,model,
+        choices:[{index:0,message:{role:'assistant',content:'x'.repeat(16001)},finish_reason:'stop'}],
+        usage:{prompt_tokens:10,completion_tokens:16001,total_tokens:16011}})
+      return
+    }
     const results=messages.filter((m:{role:string})=>m.role==='tool')
     if (!results.length) seen.push({model,prompt,tools:tools.map((t:{function:{name:string}})=>t.function.name)})
     const lookup=results.length===1
@@ -140,6 +149,31 @@ test('shared agents apply their own models, instructions and grants in runs and 
     await expect(page.locator('.output')).toHaveText('summary-verified',{timeout:20000})
     expect(seen.at(-2)?.prompt).toContain('prompt-v2')
     expect(calls).toEqual(['lookup','lookup','lookup'])
+    await button('对话').click()
+    await button('智能体').click()
+    await page.getByLabel('选择智能体',{exact:true}).selectOption(id!)
+    await page.getByLabel('对话消息').fill('direct')
+    await button('发送').click()
+    await expect(page.locator('.answer')).toHaveText('verified',{timeout:20000})
+    expect(seen.at(-1)?.prompt).toContain('prompt-v2')
+    expect(calls).toHaveLength(4)
+    expect(notices.at(-1)).toContain('lookup')
+    await page.reload()
+    await expect(page.locator('.log details')).toHaveCount(1)
+    await expect(page.locator('.log')).toContainText(first+' v2')
+    await expect(page.locator('.log')).toContainText('Skill · '+skill)
+    await expect(page.locator('.log')).toContainText('MCP · '+catalog+' / lookup')
+    await expect(page.locator('.log')).not.toContainText('prompt-v2')
+    await page.getByLabel('对话消息').fill('oversize')
+    await button('发送').click()
+    await expect(page.locator('.answer').last()).toContainText('执行失败',{timeout:15000})
+    await page.reload()
+    await expect(page.locator('.log details')).toContainText('执行失败')
+    await page.getByLabel('对话消息').fill('retry')
+    await button('发送').click()
+    await expect(page.locator('.answer').nth(2)).toHaveText('verified',{timeout:20000})
+    await expect(page.locator('.log')).toContainText('历史上下文 1 轮')
+    expect(inputs.at(-1)).toEqual(['direct','retry'])
     await button('智能体管理').click()
     await row(first).getByText('停用',{exact:true}).click()
     await expect(row(first)).toContainText('已停用')

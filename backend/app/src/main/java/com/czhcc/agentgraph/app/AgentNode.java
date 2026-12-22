@@ -55,6 +55,29 @@ final class AgentNode {
                      List<McpCatalog.Grant> grants, List<SkillCatalog.Selection> skills) {}
     record Bindings(Map<String, Selection> byNode, String mode) {}
 
+    record Direct(String name, String mode, Selection selection) {}
+
+    Direct bindDirect(UUID id) {
+        var profile = agents.resolve(id);
+        return new Direct(profile.name(), profile.modelId() == null ? mode : "openai",
+                select(profile, null, new HashMap<>(), new HashMap<>()));
+    }
+
+    private Selection select(AgentCatalog.View profile, Workflow.Node node,
+                             Map<UUID, ModelCatalog.Selection> modelsById,
+                             Map<UUID, SkillCatalog.Selection> skillsById) {
+        var modelId = profile == null ? node.modelId() : profile.modelId();
+        var tools = profile == null ? node.mcpTools() : profile.mcpTools();
+        var skillIds = profile == null ? node.skillIds() : profile.skillIds();
+        var prompt = profile == null ? node.value() : profile.systemPrompt();
+        var label = profile == null ? null : profile.name() + " v" + (profile.version() + 1);
+        var selected = modelId == null ? new ModelCatalog.Selection("系统默认 · " + model.getModelName(), model)
+                : modelsById.computeIfAbsent(modelId, catalog::resolve);
+        return new Selection(label, prompt, selected,
+                tools.isEmpty() ? List.of() : mcp.grants(tools),
+                skillIds.stream().map(id -> skillsById.computeIfAbsent(id, skills::resolve)).toList());
+    }
+
     // Resolve each shared profile once per invocation, then give each node its own runtime.
     Bindings bind(Workflow flow) {
         var byNode = new HashMap<String, Selection>();
@@ -71,17 +94,8 @@ final class AgentNode {
             }
             try {
                 var profile = node.agentId() == null ? null : agentsById.computeIfAbsent(node.agentId(), agents::resolve);
-                var modelId = profile == null ? node.modelId() : profile.modelId();
-                var tools = profile == null ? node.mcpTools() : profile.mcpTools();
-                var skillIds = profile == null ? node.skillIds() : profile.skillIds();
-                var prompt = profile == null ? node.value() : profile.systemPrompt();
-                var label = profile == null ? null : profile.name() + " v" + (profile.version() + 1);
-                if (modelId != null) effective = "openai";
-                var selected = modelId == null ? new ModelCatalog.Selection("系统默认 · " + model.getModelName(), model)
-                        : modelsById.computeIfAbsent(modelId, catalog::resolve);
-                byNode.put(node.id(), new Selection(label, prompt, selected,
-                        tools.isEmpty() ? List.of() : mcp.grants(tools),
-                        skillIds.stream().map(id -> skillsById.computeIfAbsent(id, skills::resolve)).toList()));
+                if ((profile == null ? node.modelId() : profile.modelId()) != null) effective = "openai";
+                byNode.put(node.id(), select(profile, node, modelsById, skillsById));
             } catch (IllegalArgumentException ex) {
                 throw new IllegalArgumentException("节点“" + node.label() + "”：" + ex.getMessage());
             }

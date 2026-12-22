@@ -13,7 +13,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/chats")
 class ChatController {
-    record Start(UUID workflowId, int revision, String input) {}
+    record Start(UUID workflowId, Integer revision, UUID agentId, String input) {}
     record Send(int expectedTurn, String input) {}
     record Accepted(ChatStore.Summary chat, ChatStore.Message message) {}
 
@@ -45,7 +45,7 @@ class ChatController {
     @PostMapping
     @ResponseStatus(HttpStatus.ACCEPTED)
     Accepted create(Principal user, @RequestBody Start start) {
-        return submit(store.create(user.getName(), start.workflowId(), start.revision(), start.input()));
+        return submit(store.create(user.getName(), start.workflowId(), start.revision(), start.agentId(), start.input()));
     }
 
     @PostMapping("/{id}/turns")
@@ -73,15 +73,15 @@ class ChatController {
         if (job.resume()!=null) for (var s : job.resume().trace()) trace.put(s.id(),s);
         var id = job.message().id();
         try {
-            var result = engine.run(job.workflow(), job.message().question(), id.toString(), job.context(), job.bindings(), step -> {
+            var result = job.task().run(engine, step -> {
                 trace.put(step.id(),step);
                 store.progress(id,new ArrayList<>(trace.values()),"","RUNNING");
-            },job.resume());
+            });
             store.progress(id,result.steps(),result.output(),result.waiting() ? "WAITING" : "SUCCEEDED");
         } catch (GraphEngine.ExecutionFailure error) {
             store.progress(id, new ArrayList<>(trace.values()), error.getMessage(), "FAILED");
         } catch (RuntimeException error) {
-            store.progress(id, new ArrayList<>(trace.values()), "执行失败，请检查工作流配置。", "FAILED");
+            store.progress(id, new ArrayList<>(trace.values()), "执行失败，请检查对话配置。", "FAILED");
         }
     }
 }

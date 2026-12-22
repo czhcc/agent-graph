@@ -21,19 +21,27 @@
 
 每一步包含节点 ID、名称、输出、命中的分支以及耗时。结果一次性返回。结构错误返回 HTTP 400，执行异常返回 HTTP 502，错误正文提供 `message`。已登录工作台中，点击「校验」即可编译当前画布。
 
-## 工作流对话
+## 智能体与工作流对话
 
 | 请求 | 输入 | 正常结果 |
 | --- | --- | --- |
-| `POST /api/chats` | `workflowId`、`revision`、`input` | 202，创建会话并提交首轮 |
+| `POST /api/chats` | `agentId`、`input` | 202，直接调用已启用的智能体，不创建工作流 |
+| `POST /api/chats` | `workflowId`、`revision`、`input` | 202，创建指定工作流版本的会话并提交首轮 |
 | `GET /api/chats` | 可选 `page=0` | 当前账号的会话，按更新时间倒序，每页 30 条 |
 | `GET /api/chats/{id}` | 可选 `before`，不含该轮 | `chat`、按时间顺序排列的最近 30 轮 `messages`、`hasEarlier` |
 | `POST /api/chats/{id}/turns` | `expectedTurn`、`input` | 202，提交下一轮 |
 | `GET /api/chats/{id}/turns/{turnId}` | 无 | 本轮 `message` 和有序的节点 `steps` |
 
+首轮请求二选一。传入 `agentId` 时不能同时传入工作流 ID 或版本号。续聊只能使用当前会话的对象。会话摘要通过 `kind` 区分来源。
+
+- `AGENT` 返回 `agentId` 和最近一次使用的 `agentName`。每轮按 ID 解析当前智能体及授权配置，直接调用 AgentScope。调试详情含一个 `type=AGENT` 的步骤，记录该轮的智能体名称和版本、模型、工具调用、Skill 加载、状态、耗时与输入输出。
+- `WORKFLOW` 返回 `workflowId`、`workflowName` 和 `revision`。调试详情包含各执行节点。原有客户端创建工作流会话的请求格式不变。
+
+迁移 V8（[H2](../backend/bootstart/src/main/resources/db/migration/h2/V8__agent_chat.sql)、[PostgreSQL](../backend/bootstart/src/main/resources/db/migration/postgresql/V8__agent_chat.sql)）为 `ag_chat` 增加智能体 ID 和名称。数据库约束保证每条会话只对应一种来源，保留原工作流版本外键。直接会话保留智能体 ID 和名称快照，删除或停用智能体不会删除历史，也不会回退到默认模型继续发送。
+
 创建和续聊的 202 响应包含 `chat` 和 `message`。客户端使用 `chat.id` 和 `message.id` 查询运行状态。前端执行中每 650 毫秒查询一次，直到 `WAITING`、`SUCCEEDED` 或 `FAILED`。节点轨迹在节点开始和结束时分别写入。快速节点可能在两次轮询之间完成。响应按轮返回完整文本，不做逐字流式输出。
 
-续聊时传入最近一次读取的 `chat.turnCount` 作为 `expectedTurn`。轮次过期或上一轮正在运行时返回 409。每个会话绑定一个工作流 ID 和版本号，归档后可继续旧会话，无法从归档工作流新建会话。每次智能体调用按时间顺序注入最近的完整成功问答对，最多 10 轮、32000 字符，角色为 user 和 assistant。失败轮次保留用于调试。
+续聊时传入最近一次读取的 `chat.turnCount` 作为 `expectedTurn`。轮次过期或上一轮正在运行时返回 409。工作流会话绑定一个工作流 ID 和版本号，归档后可继续旧会话，无法从归档工作流新建会话。每次智能体调用按时间顺序注入最近的完整成功问答对，最多 10 轮、32000 字符，角色为 user 和 assistant。失败轮次保留用于调试。
 
 迁移 V2（[H2](../backend/bootstart/src/main/resources/db/migration/h2/V2__workflow_chat.sql)、[PostgreSQL](../backend/bootstart/src/main/resources/db/migration/postgresql/V2__workflow_chat.sql)） 新增 `ag_chat` 和 `ag_chat_turn`。会话、问答和节点轨迹跨服务重启保留。刷新页面不会重新提交消息。如果服务在执行期间意外中断，最后一次节点更新超过 120 秒后，查询或续聊会把未完成的轮次标记为失败，可重新发送。系统不自动重放中断的节点。
 

@@ -10,6 +10,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.function.Consumer;
 
 import static com.czhcc.agentgraph.app.WorkflowValidator.require;
 import static org.springframework.http.HttpStatus.*;
@@ -17,9 +18,13 @@ import static org.springframework.http.HttpStatus.*;
 @Service
 @Transactional
 class ChatStore {
-    record Summary(UUID id, UUID workflowId, int revision, String workflowName, String title,
+    record Summary(UUID id, String kind, UUID workflowId, Integer revision, String workflowName,
+                   UUID agentId, String agentName, String title,
                    int turnCount, Instant updatedAt) {
-        Summary(Chat c) { this(c.id, c.workflowId, c.revision, c.workflowName, c.title, c.turnCount, c.updatedAt); }
+        Summary(Chat c) {
+            this(c.id, c.agentId == null ? "WORKFLOW" : "AGENT", c.workflowId, c.revision, c.workflowName,
+                    c.agentId, c.agentName, c.title, c.turnCount, c.updatedAt);
+        }
     }
 
     record Message(UUID id, int turnNumber, String question, String answer, String intermediate, String status,
@@ -30,7 +35,11 @@ class ChatStore {
     }
     record History(Summary chat, List<Message> messages, boolean hasEarlier) {}
     record Detail(Message message, List<GraphEngine.Step> steps) {}
-    record Job(Summary chat, Message message, Workflow workflow, List<AgentNode.Exchange> context, AgentNode.Bindings bindings, GraphEngine.Resume resume) {}
+    @FunctionalInterface
+    interface Task {
+        GraphEngine.Result run(GraphEngine engine, Consumer<GraphEngine.Step> observer);
+    }
+    record Job(Summary chat, Message message, Task task, GraphEngine.Resume resume) {}
 
     private final EntityManager em;
     private final WorkflowCatalog catalog;
@@ -73,9 +82,16 @@ class ChatStore {
         return new Detail(new Message(turn), steps(turn));
     }
 
-    public Job create(String owner, UUID workflowId, int revision, String input) {
+    public Job create(String owner, UUID workflowId, Integer revision, UUID agentId, String input) {
         checkInput(input);
-        require(workflowId != null && revision > 0, "请选择已保存的工作流版本");
+        if (agentId != null) {
+            require(workflowId == null && revision == null, "智能体和工作流只能选择一个");
+            var direct = agent.bindDirect(agentId);
+            var chat = new Chat(owner, agentId, direct.name(), input);
+            em.persist(chat);
+            return beginDirect(chat, direct, input, List.of());
+        }
+        require(workflowId != null && revision != null && revision > 0, "请选择已保存的工作流版本");
         var workflow = em.find(StoredWorkflow.class, workflowId);
         if (workflow == null) throw new WorkflowCatalog.Problem(NOT_FOUND, "工作流不存在");
         if (workflow.archived) throw new WorkflowCatalog.Problem(CONFLICT, "请先取消工作流归档");
@@ -90,6 +106,11 @@ class ChatStore {
         var chat = owned(owner, id, true);
         if (chat.turnCount != expectedTurn || expireStalled(chat)) {
             throw new WorkflowCatalog.Problem(CONFLICT, "对话已更新或仍在运行，请重新打开后再发送");
+        }
+        if (chat.agentId != null) {
+            var direct = agent.bindDirect(chat.agentId);
+            chat.agentName = direct.name();
+            return beginDirect(chat, direct, input, context(id));
         }
         return begin(chat, catalog.read(chat.workflowId, chat.revision).workflow(), input, context(id));
     }
@@ -106,7 +127,7 @@ class ChatStore {
         turn.waitingNode=null;
         turn.answer="";
         chat.updatedAt=turn.updatedAt=Instant.now();
-        return new Job(new Summary(chat),new Message(turn),workflow,context(id),agent.bind(workflow),resume);
+        return workflowJob(chat, turn, workflow, context(id), agent.bind(workflow), resume);
     }
 
     private List<AgentNode.Exchange> context(UUID id) {
@@ -129,7 +150,22 @@ class ChatStore {
         var bindings = agent.bind(workflow);
         var turn = new ChatTurn(chat, input, bindings.mode(), history.size());
         em.persist(turn);
-        return new Job(new Summary(chat), new Message(turn), workflow, history, bindings, null);
+        return workflowJob(chat, turn, workflow, history, bindings, null);
+    }
+
+    private Job workflowJob(Chat chat, ChatTurn turn, Workflow workflow, List<AgentNode.Exchange> history,
+                            AgentNode.Bindings bindings, GraphEngine.Resume resume) {
+        var message = new Message(turn);
+        return new Job(new Summary(chat), message, (engine, observer) -> engine.run(workflow,
+                message.question(), message.id().toString(), history, bindings, observer, resume), resume);
+    }
+
+    private Job beginDirect(Chat chat, AgentNode.Direct direct, String input, List<AgentNode.Exchange> history) {
+        var turn = new ChatTurn(chat, input, direct.mode(), history.size());
+        em.persist(turn);
+        var message = new Message(turn);
+        return new Job(new Summary(chat), message, (engine, observer) -> engine.runAgent(direct,
+                input, message.id().toString(), history, observer), null);
     }
 
     private static void checkInput(String input) {
