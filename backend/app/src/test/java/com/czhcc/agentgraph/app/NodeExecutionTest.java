@@ -46,6 +46,27 @@ class NodeExecutionTest {
         assertThrows(IllegalArgumentException.class,()->engine.validate(line(n("a",TEMPLATE,"{{a.output}}"))));
     }
 
+    @Test void classificationRoutesByLabelButBothModelsReceiveTheOriginalQuestion() {
+        var flow = split(n("f",CLASSIFY,"天气,数学计算"),
+                n("a",AGENT,"气象助手","input","{{sys.query}}"),
+                n("b",LLM,"计算助手","input","{{sys.query}}"),
+                n("t",TEMPLATE,"{{f.output}} / {{input}}"));
+        assertEquals("数学计算 / 【演示回显】1加1等于几",engine.run(flow,"1加1等于几").output());
+        assertEquals("天气 / 【演示回显】广州天气如何",engine.run(flow,"广州天气如何").output());
+    }
+
+    @Test void systemKeysAreExactAndLiteralAndDoNotHideAnExistingNodeNamedSys() {
+        var flow = line(n("sys",TEMPLATE,"前一步"), n("t",TEMPLATE,"{{sys.output}} / {{sys.query}}"));
+        assertEquals("前一步 / {{sys.user_id}}",engine.run(flow,"{{sys.user_id}}").output());
+        for (String key : List.of("sys.unknown", "sys.query.foo", "sys.user_id.foo?", "sys.secret?")) {
+            assertThrows(IllegalArgumentException.class,()->engine.validate(line(n("t",TEMPLATE,"{{"+key+"}}"))));
+        }
+        String query = "双引号\"、换行\n和反斜杠\\";
+        var vars = new Variables(RunContext.preview(query,"run","admin",null));
+        var body = vars.render("{\"q\":\"{{sys.query}}\"}","其他",Map.of(),true);
+        assertEquals(query,Variables.JSON.readTree(body).get("q").asString());
+    }
+
     @Test void retrievalAndModel() {
         var flow = line(n("kb",KNOWLEDGE,"广州 供电\n深圳 交通","limit","1"),
                 n("doc",DOCUMENT,"# **工单**"),n("l",LLM,"整理","input","{{doc.output}} {{kb.output}}"));
@@ -90,12 +111,13 @@ class NodeExecutionTest {
         assertTrue(wait.waiting());
         assertThrows(IllegalArgumentException.class,()->GraphEngine.Resume.forNode(wait.steps(),"f","maybe"));
         var reruns=new AtomicInteger();
-        var next=engine.run(flow,"A",wait.runId(),List.of(),null,s->{if (s.id().equals("s")) reruns.incrementAndGet();},
+        var context=RunContext.preview("A",wait.runId(),"",null);
+        var next=engine.run(flow,context,List.of(),null,s->{if (s.id().equals("s")) reruns.incrementAndGet();},
                 GraphEngine.Resume.forNode(wait.steps(),"f","yes"));
         assertTrue(next.waiting());
         assertEquals("补充编号",next.output());
         assertEquals(0,reruns.get());
-        var end=engine.run(flow,"A",wait.runId(),List.of(),null,s->{},GraphEngine.Resume.forNode(next.steps(),"a","123"));
+        var end=engine.run(flow,context,List.of(),null,s->{},GraphEngine.Resume.forNode(next.steps(),"a","123"));
         assertEquals("结果 123",end.output());
         assertEquals(5,end.steps().size());
     }

@@ -8,6 +8,14 @@ const model = defineModel<string>({default:''})
 const editor = ref<HTMLTextAreaElement|HTMLInputElement>()
 const optional = ref(false)
 const visible = ref(false)
+const systemVariables = [
+  {key:'sys.query', label:'本轮原始问题'},
+  {key:'sys.conversation_id', label:'会话 ID'},
+  {key:'sys.user_id', label:'当前用户 ID'},
+  {key:'sys.workflow_id', label:'工作流 ID'},
+  {key:'sys.run_id', label:'运行 ID'},
+  {key:'sys.turn_number', label:'对话轮次'},
+]
 const choices = computed(()=>{
   return props.sources.map(n=>{
     const fields = [n.id+'.output', n.id+'.input']
@@ -21,7 +29,8 @@ function insert(event:Event) {
   const select=event.target as HTMLSelectElement
   const key=select.value
   if (!key) return
-  const token='{{'+key+(optional.value && key.includes('.')?'?':'')+'}}'
+  const system=systemVariables.some(item=>item.key===key)
+  const token='{{'+key+(optional.value && !system && key.includes('.')?'?':'')+'}}'
   const el=editor.value!
   const start=el.selectionStart ?? model.value.length
   model.value=model.value.slice(0,start)+token+model.value.slice(el.selectionEnd ?? start)
@@ -39,6 +48,9 @@ function insert(event:Event) {
     <div v-if="visible" class="var-menu">
       <select :aria-label="title+'上游变量'" @change="insert">
         <option value="">选择变量插入光标处</option>
+        <optgroup label="系统变量">
+          <option v-for="item in systemVariables" :key="item.key" :value="item.key">{{item.label}} · {{item.key}}</option>
+        </optgroup>
         <option value="input">当前输入 · input</option>
         <template v-if="locals">
           <option value="item">当前项 · item</option><option value="index">序号 · index</option>
@@ -49,7 +61,8 @@ function insert(event:Event) {
         </optgroup>
       </select>
       <label><input type="checkbox" v-model="optional"/>允许分支未执行或字段为空</label>
-      <p v-pre>可追加 JSON 路径，如 {{api.output.items.0.name}}</p>
+      <p>分类后要传递原问题，请选「本轮原始问题」。试运行无会话 ID，未保存的草稿无工作流 ID。</p>
+      <p v-pre>节点输出可追加 JSON 路径，如 {{api.output.items.0.name}}</p>
     </div>
     <textarea v-if="rows" ref="editor" :rows="rows" :aria-label="title" :placeholder="placeholder" v-model="model" maxlength="4000"/>
     <input v-else ref="editor" :aria-label="title" :placeholder="placeholder" v-model="model" maxlength="4000"/>

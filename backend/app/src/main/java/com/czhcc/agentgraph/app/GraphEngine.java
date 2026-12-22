@@ -72,7 +72,7 @@ final class GraphEngine {
     }
 
     void validate(Workflow flow) {
-        var execution = new Execution("",List.of(),s -> {},null);
+        var execution = new Execution(RunContext.preview("", "", "", null),List.of(),s -> {},null);
         validate(execution,prepare(flow,null,0,new AtomicInteger()));
     }
 
@@ -86,18 +86,19 @@ final class GraphEngine {
     }
 
     Result run(Workflow flow,String input,String id,List<AgentNode.Exchange> history,Observer observer) {
-        return run(flow,input,id,history,null,observer,null);
+        return run(flow,RunContext.preview(input, id, "", null),history,null,observer,null);
     }
 
-    Result run(Workflow flow,String input,String id,List<AgentNode.Exchange> history,
+    Result run(Workflow flow,RunContext context,List<AgentNode.Exchange> history,
                AgentNode.Bindings bindings,Observer observer,Resume resume) {
+        var input = context.query();
         require(input!=null && !input.isBlank() && input.length()<=8000,"输入须为 1 至 8000 个字符");
-        var execution = new Execution(id,history,observer,resume);
+        var execution = new Execution(context,history,observer,resume);
         var def = prepare(flow,bindings,0,new AtomicInteger());
         var main = new Run(execution,def,"");
         try {
             String output = main.invoke(input);
-            return new Result(id,def.bindings.mode(),output,List.copyOf(execution.steps.values()),elapsed(execution.started));
+            return new Result(context.runId(),def.bindings.mode(),output,List.copyOf(execution.steps.values()),elapsed(execution.started));
         } catch (RuntimeException ex) {
             throw new ExecutionFailure(execution.failure == null ? "graph" : execution.failure,ex);
         }
@@ -133,7 +134,7 @@ final class GraphEngine {
     // An immutable revision and server-owned completed steps form the checkpoint.
     private static final class Execution {
         final long started = System.nanoTime();
-        final String id;
+        final RunContext context;
         final List<AgentNode.Exchange> history;
         final Observer observer;
         final Resume resume;
@@ -141,8 +142,8 @@ final class GraphEngine {
         final AtomicInteger budget = new AtomicInteger(256);
         volatile String failure;
 
-        Execution(String id,List<AgentNode.Exchange> history,Observer observer,Resume resume) {
-            this.id=id;
+        Execution(RunContext context,List<AgentNode.Exchange> history,Observer observer,Resume resume) {
+            this.context=context;
             this.history=history;
             this.observer=observer;
             this.resume=resume;
@@ -163,12 +164,17 @@ final class GraphEngine {
         final Execution exec;
         final Definition def;
         final String prefix;
-        final Variables vars = new Variables();
+        final Variables vars;
 
         Run(Execution exec,Definition def,String prefix) {
+            this(exec,def,prefix,exec.context);
+        }
+
+        Run(Execution exec,Definition def,String prefix,RunContext context) {
             this.exec=exec;
             this.def=def;
             this.prefix=prefix;
+            this.vars=new Variables(context);
         }
 
         String invoke(String input) {
@@ -229,7 +235,8 @@ final class GraphEngine {
         }
 
         String body(Node n,String input,int index) {
-            return new Run(exec,def.children.get(n.id()),prefix+n.id()+"/"+index+"/").invoke(input);
+            var child = exec.context.child(UUID.fromString(n.option("workflowId")));
+            return new Run(exec,def.children.get(n.id()),prefix+n.id()+"/"+index+"/",child).invoke(input);
         }
 
         String repeat(Node n,String input) {
@@ -285,7 +292,7 @@ final class GraphEngine {
                     case CONDITION -> branch = matches(node,input,vars.render(value,input)) ? "yes" : "no";
                     case TEMPLATE, OUTPUT -> output = vars.render(value,input);
                     case AGENT -> output = agent.execute(selection.model().model(),node.agentId()==null ?
-                            vars.render(selection.prompt(),input) : selection.prompt(),input,exec.id+"-"+key,exec.history,
+                            vars.render(selection.prompt(),input) : selection.prompt(),input,exec.context.runId()+"-"+key,exec.history,
                             selection.grants(),calls,selection.skills(),loads,trace);
                     case LLM -> output = agent.complete(selection.model().model(),vars.render(value,input),input);
                     case CLASSIFY -> {

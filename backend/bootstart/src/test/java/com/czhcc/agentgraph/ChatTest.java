@@ -117,12 +117,48 @@ class ChatTest {
     }
 
     @Test
+    void systemValuesFollowTheAuthenticatedTurnAcrossPreviewResumeAndFollowUp() throws Exception {
+        csrf = TestLogin.login(client,port);
+        var flow = json.readTree("""
+                {"version":1,"name":"系统变量","nodes":[
+                 {"id":"s","type":"START","label":"开始","x":0,"y":0},
+                 {"id":"ask","type":"INPUT","label":"补充","value":"{{sys.query}}|{{sys.run_id}}","x":0,"y":100},
+                 {"id":"e","type":"END","label":"结束","x":0,"y":200,"config":{
+                 "input":"{{sys.query}}|{{input}}|{{sys.user_id}}|{{sys.workflow_id}}|{{sys.conversation_id}}|{{sys.run_id}}|{{sys.turn_number}}"}}],
+                 "edges":[{"source":"s","target":"ask"},{"source":"ask","target":"e"}]}
+                """);
+        var draft = api("runs", Map.of("workflow",flow,"input","试运行"),200);
+        var run = draft.get("runId").asString();
+        var reply = Map.of("nodeId","ask","reply","补充");
+        assertEquals("试运行|补充|admin|||"+run+"|1",
+                api("runs/"+run+"/resume",reply,200).get("output").asString());
+        var workflow = api("workflows",Map.of("workflow",flow),201).get("id").asString();
+        var saved = api("runs",Map.of("workflow",flow,"workflowId",workflow,"input","已保存"),200);
+        run = saved.get("runId").asString();
+        assertEquals("已保存|补充|admin|"+workflow+"||"+run+"|1",
+                api("runs/"+run+"/resume",reply,200).get("output").asString());
+        api("runs",Map.of("workflow",flow,"workflowId",java.util.UUID.randomUUID(),"input","无效"),400);
+
+        var first = api("chats",Map.of("workflowId",workflow,"revision",1,"input","问题1"),202);
+        var id = first.get("chat").get("id").asString();
+        var path = "chats/"+id;
+        for (int i=1;i<=2;i++) {
+            var turn = i==1 ? first : api(path+"/turns",Map.of("expectedTurn",i-1,"input","问题"+i),202);
+            run = turn.get("message").get("id").asString();
+            assertEquals("问题"+i+"|"+run,finished(path,turn).get("message").get("answer").asString());
+            api(path+"/turns/"+run+"/resume",reply,202);
+            assertEquals("问题"+i+"|补充|admin|"+workflow+"|"+id+"|"+run+"|"+i,
+                    finished(path,turn).get("message").get("answer").asString());
+        }
+    }
+
+    @Test
     void pinsSubflowRevisionsAndConsumesOnlyOneReplyPerGate() throws Exception {
         csrf = TestLogin.login(client,port);
         var child = """
                 {"version":1,"name":"子流程","nodes":[
                  {"id":"s","type":"START","label":"开始","x":1,"y":0},
-                 {"id":"t","type":"TEMPLATE","label":"标注","value":"V1 {{input}}","x":1,"y":100},
+                 {"id":"t","type":"TEMPLATE","label":"标注","value":"V1 {{input}} {{sys.query}} {{sys.workflow_id}}","x":1,"y":100},
                  {"id":"e","type":"END","label":"结束","x":1,"y":200}],
                  "edges":[{"source":"s","target":"t"},{"source":"t","target":"e"}]}
                 """;
@@ -131,7 +167,7 @@ class ChatTest {
                 {"version":1,"name":"交互","nodes":[
                  {"id":"s","type":"START","label":"开始","x":0,"y":0},
                  {"id":"child","type":"SUBFLOW","label":"调用","value":"","x":0,"y":100,
-                  "config":{"workflowId":"%s","revision":"1"}},
+                  "config":{"workflowId":"%s","revision":"1","input":"已分流"}},
                  {"id":"ask","type":"INPUT","label":"补充","value":"补充 {{input}}","x":0,"y":200},
                  {"id":"e","type":"END","label":"结束","config":{"input":"{{child.output}} / {{ask.output}}"},"x":0,"y":300}],
                  "edges":[{"source":"s","target":"child"},{"source":"child","target":"ask"},{"source":"ask","target":"e"}]}
@@ -142,7 +178,7 @@ class ChatTest {
         var path="chats/"+first.get("chat").get("id").asString();
         var paused=finished(path,first);
         assertEquals("WAITING",paused.get("message").get("status").asString());
-        assertEquals("补充 V1 水泵",paused.get("message").get("answer").asString());
+        assertEquals("补充 V1 已分流 水泵 "+id,paused.get("message").get("answer").asString());
         assertEquals("WAITING",api(path,null,200).get("messages").get(0).get("status").asString());
         api(path+"/turns",Map.of("expectedTurn",1,"input","不应新增"),409);
         var url=path+"/turns/"+first.get("message").get("id").asString()+"/resume";
@@ -151,7 +187,7 @@ class ChatTest {
         api(url,reply,202);
         api(url,reply,409);
         var end=finished(path,first);
-        assertEquals("V1 水泵 / 跟进",end.get("message").get("answer").asString());
+        assertEquals("V1 已分流 水泵 "+id+" / 跟进",end.get("message").get("answer").asString());
         assertEquals(7,end.get("steps").size());
         assertEquals("child/1/t",end.get("steps").get(3).get("id").asString());
     }

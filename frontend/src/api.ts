@@ -42,7 +42,7 @@ async function request<T>(path: string, data?: unknown): Promise<T> {
 
 export const runtime = () => request<{mode:string}>('runtime')
 export const validate = (workflow: Workflow) => request<{valid:boolean}>('workflows/validate', workflow)
-export const execute = (workflow: Workflow, input: string) => request<Result>('runs', {workflow, input})
+export const execute = (workflow: Workflow, input: string, workflowId?:string) => request<Result>('runs', {workflow, input, workflowId})
 
 export type Page<T> = { items: T[]; hasNext: boolean }
 export type Entry = { id: string; name: string; revision: number; updatedAt: string; archived: boolean }

@@ -3,6 +3,7 @@ package com.czhcc.agentgraph.app;
 import com.czhcc.agentgraph.common.Workflow.Node;
 import tools.jackson.databind.json.JsonMapper;
 import java.util.*;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import static com.czhcc.agentgraph.app.WorkflowValidator.require;
 import static com.czhcc.agentgraph.common.Workflow.Type.*;
@@ -11,7 +12,20 @@ import static com.czhcc.agentgraph.common.Workflow.Type.*;
 final class Variables {
     static final JsonMapper JSON = JsonMapper.builder().build();
     static final Pattern REF = Pattern.compile("\\{\\{\\s*([^{}]*?)\\s*}}");
+    // Match exact keys only. Old workflows may have an ordinary node named "sys".
+    private static final Map<String,Function<RunContext,String>> SYSTEM = Map.of(
+            "sys.query", RunContext::query,
+            "sys.user_id", RunContext::userId,
+            "sys.conversation_id", c -> Objects.toString(c.conversationId(), ""),
+            "sys.workflow_id", c -> Objects.toString(c.workflowId(), ""),
+            "sys.run_id", RunContext::runId,
+            "sys.turn_number", c -> Integer.toString(c.turnNumber()));
+    private final RunContext context;
     private final Map<String,String> values = new java.util.concurrent.ConcurrentHashMap<>();
+
+    Variables(RunContext context) {
+        this.context = context;
+    }
 
     static final class Problem extends RuntimeException {
         Problem(String message) { super(message); }
@@ -31,7 +45,9 @@ final class Variables {
                 if (key.equals("input")) continue;
                 if (Set.of("item","index","previous").contains(key) && (node.type()==ITERATE || node.type()==LOOP)
                         && i > 0) continue;
-                var path = key.replaceFirst("\\?$","").split("\\.", -1);
+                String reference = key.replaceFirst("\\?$","");
+                if (SYSTEM.containsKey(reference)) continue;
+                var path = reference.split("\\.", -1);
                 String error = node.label() + " 的变量 " + matcher.group() + " 无效";
                 require(path.length >= 2 && path.length <= 18 && Arrays.stream(path).noneMatch(String::isBlank), error);
                 boolean named = path[0].equals("vars") && names.containsKey(path[1]);
@@ -86,6 +102,8 @@ final class Variables {
     }
 
     private String lookup(String key) {
+        var system = SYSTEM.get(key);
+        if (system != null) return system.apply(context);
         var path = key.split("\\.");
         var value = values.get(path[0]+"."+path[1]);
         if (value == null || path.length==2) return value;

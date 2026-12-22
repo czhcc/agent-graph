@@ -1,6 +1,49 @@
 import { test, expect } from '@playwright/test'
 import { login } from './login'
 
+test('system picker keeps the original question across intent routing, save and chat',async({page})=>{
+  await login(page)
+  page.on('dialog',d=>d.accept())
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  const flow={version:1,name:'意图分流',nodes:[
+    {id:'s',type:'START',label:'开始',value:'',x:160,y:0},
+    {id:'route',type:'CLASSIFY',label:'意图分类',value:'天气,数学计算',x:160,y:134},
+    {id:'agent',type:'AGENT',label:'天气助手',value:'回答天气问题',x:0,y:308},
+    {id:'math',type:'LLM',label:'大模型',value:'计算',x:320,y:308},
+    {id:'end',type:'END',label:'结束',value:'',x:160,y:450},
+  ],edges:[
+    {source:'s',target:'route'},{source:'route',target:'agent',branch:'yes'},
+    {source:'route',target:'math',branch:'no'},{source:'agent',target:'end'},{source:'math',target:'end'},
+  ]}
+  await page.locator('header input[type=file]').setInputFiles({
+    name:'route.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(flow))})
+  for(const kind of ['LLM','AGENT']){
+    await page.locator('.card.'+kind).click()
+    await button('节点输入插入变量').click()
+    const choices=page.getByLabel('节点输入上游变量')
+    await expect(choices.locator('optgroup[label="系统变量"] option')).toHaveText([
+      /sys.query/,/sys.conversation_id/,/sys.user_id/,/sys.workflow_id/,/sys.run_id/,/sys.turn_number/,
+    ])
+    await page.getByLabel('允许分支未执行或字段为空').check()
+    await choices.selectOption('sys.query')
+    await expect(page.getByLabel('节点输入',{exact:true})).toHaveValue('{{sys.query}}')
+  }
+  await button('试运行').click()
+  await page.getByLabel('运行输入').fill('1加1等于几')
+  await button('运行工作流').click()
+  await expect(page.locator('.output')).toHaveText('【演示回显】1加1等于几')
+  await page.locator('.test details').filter({hasText:'意图分类'}).locator('summary').click()
+  await expect(page.locator('.test details[open]')).toContainText('数学计算')
+  await button('对话').click()
+  await page.getByLabel('对话消息').fill('广州天气如何')
+  await button('保存并发送').click()
+  await expect(page.locator('.answer')).toHaveText('【演示回显】广州天气如何')
+  await page.reload()
+  await page.getByLabel('对话消息').fill('1加1等于几')
+  await button('发送').click()
+  await expect(page.locator('.answer').last()).toHaveText('【演示回显】1加1等于几')
+})
+
 test('insert a variable, preview rejection, approve and resume a saved turn after refresh', async ({page})=>{
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
   await login(page)

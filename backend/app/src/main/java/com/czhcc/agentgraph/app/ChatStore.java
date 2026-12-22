@@ -155,8 +155,10 @@ class ChatStore {
     private Job workflowJob(Chat chat, ChatTurn turn, Workflow workflow, List<AgentNode.Exchange> history,
                             AgentNode.Bindings bindings, GraphEngine.Resume resume) {
         var message = new Message(turn);
+        var context = new RunContext(turn.question, turn.id.toString(), chat.ownerName, chat.workflowId,
+                chat.id, turn.turnNumber);
         return new Job(new Summary(chat), message, (engine, observer) -> engine.run(workflow,
-                message.question(), message.id().toString(), history, bindings, observer, resume), resume);
+                context, history, bindings, observer, resume), resume);
     }
 
     private Job beginDirect(Chat chat, AgentNode.Direct direct, String input, List<AgentNode.Exchange> history) {

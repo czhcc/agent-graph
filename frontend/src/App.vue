@@ -292,7 +292,7 @@ async function submit(run: boolean) {
       const info = await api.runtime()
       mode.value = info.mode
       if (flow.value.nodes.some(n=>n.agentId)) agents.value=await api.agents()
-      const response = await api.execute(flow.value, input.value)
+      const response = await api.execute(flow.value, input.value, base.value?.id)
       if (key === editKey.value) result.value = response
       else notice('画布已变更，请重新运行')
     } else {
