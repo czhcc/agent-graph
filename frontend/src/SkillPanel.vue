@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ArrowLeft, BookOpen, Pencil, Plus, Power, Trash2, Upload, X } from '@lucide/vue'
+import { BookOpen, Pencil, Plus, Power, Trash2, Upload } from '@lucide/vue'
+import ResourcePanel from './ResourcePanel.vue'
 import * as api from './api'
 
-const props = defineProps<{skills:api.Skill[]}>()
+const props = defineProps<{popup?:boolean;skills:api.Skill[]}>()
 const emit = defineEmits<{close:[]; updated:[skills:api.Skill[]]}>()
-const modal = ref<HTMLDialogElement>()
 const upload = ref<HTMLInputElement>()
 const draft = ref<api.SkillEdit>()
 const original = ref<api.Skill>()
@@ -26,7 +26,6 @@ const content = computed({
 })
 function clear() {
   error.value = message.value = ''
-  modal.value?.scrollTo(0,0)
 }
 async function perform(action:()=>Promise<void>) {
   if (busy.value) return
@@ -49,11 +48,10 @@ function start(skill?:api.Skill) {
     initial.value=JSON.stringify(draft.value)
   })
 }
-function leave(close=false) {
+function leave() {
   if (busy.value || (draft.value && JSON.stringify(draft.value)!==initial.value && !window.confirm('放弃尚未保存的修改？'))) return
   clear()
   draft.value=undefined
-  if (close) emit('close')
 }
 function save() {
   if (!draft.value) return
@@ -86,20 +84,21 @@ function remove(s:api.Skill) {
   if (window.confirm('确认删除「'+s.name+'」及其参考文件？'))
     perform(async ()=>{await api.deleteSkill(s); await reload()})
 }
-onMounted(()=>{modal.value?.showModal();perform(reload)})
+onMounted(()=>{perform(reload)})
 </script>
 
 <template>
-  <dialog ref="modal" aria-label="Skill 管理" @cancel.prevent="leave(!draft)">
-    <div class="head">
-      <button v-if="draft" :disabled="busy" aria-label="返回 Skill 列表" @click="leave()"><ArrowLeft/></button>
-      <BookOpen v-else/>
-      <h2>{{draft ? (original?'编辑 Skill':'新建 Skill') : 'Skill 管理'}}</h2>
-      <button aria-label="关闭" :disabled="busy" @click="leave(true)"><X/></button>
-    </div>
-    <div class="body">
-      <p v-if="error" role="alert" class="error">{{error}}</p>
-      <p v-if="message" role="status" class="ok">{{message}}</p>
+  <ResourcePanel class="skill-collection" title="Skill 管理" description="导入或编写 Skill，供智能体按需加载。支持 Markdown 和 ZIP。"
+    :icon="BookOpen" :popup="popup" :editing="!!draft" :edit-title="original?'编辑 Skill':'新建 Skill'" :busy="busy"
+    :message="message" :error="error" v-model:query="query" :count="results.length" :total="skills.length"
+    placeholder="搜索 Skill 或说明" empty="还没有 Skill" @cancel="leave()" @close="emit('close')">
+    <template #actions>
+      <input hidden type="file" ref="upload" accept=".md,.zip" multiple @change="loadFiles"/>
+      <button class="outline" @click="upload?.click()" :disabled="busy"><Upload/>导入 Skill</button>
+      <button class="primary" @click="start()" :disabled="busy"><Plus/>新建 Skill</button>
+    </template>
+    <template #hint>点击「导入 Skill」或「新建 Skill」，再为智能体勾选所需能力。</template>
+    <template #form>
       <form v-if="draft" @submit.prevent="save">
         <fieldset :disabled="busy">
           <p>在开头两行 --- 之间填写名称 name 和用途 description，下方用 Markdown 编写操作说明。</p>
@@ -118,40 +117,22 @@ onMounted(()=>{modal.value?.showModal();perform(reload)})
           <button class="primary" :disabled="busy" type="submit">保存 Skill</button>
         </div>
       </form>
-      <template v-else>
-        <div class="intro">
-          <h3>全部 Skill · {{skills.length}}</h3>
-          <input hidden type="file" ref="upload" accept=".md,.zip" multiple @change="loadFiles"/>
-          <button class="outline" @click="upload?.click()" :disabled="busy"><Upload/>导入 Skill</button>
-          <button class="primary" @click="start()" :disabled="busy"><Plus/>新建 Skill</button>
-        </div>
-        <p>可多选 Markdown 或包含 SKILL.md 的 ZIP，支持 UTF-8 文本参考文件。一次最多 20 个 Skill，解压后合计不超过 1 MiB。</p>
-        <input type="search" v-if="skills.length" v-model.trim="query" aria-label="查找 Skill" placeholder="搜索名称或说明"/>
-        <div v-if="!results.length && !busy" class="empty">
-          <BookOpen/><h3>{{skills.length?'未找到匹配的 Skill':'还没有 Skill'}}</h3>
-          <p v-if="!skills.length">导入或新建后，到智能体节点里勾选允许使用的 Skill。</p>
-        </div>
-        <article v-for="s in results" :key="s.id">
-          <div class="name-row"><b>{{s.name}}</b><span :class="{on:s.enabled}">{{s.enabled?'已启用':'已停用'}}</span></div>
-          <p>{{s.description}}</p>
-          <small>v{{s.version+1}} · SKILL.md{{s.resourceCount?' + '+s.resourceCount+' 个参考文件':''}}</small>
-          <div class="tools-row">
-            <button :disabled="busy" @click="start(s)"><Pencil/>编辑</button>
-            <button :disabled="busy" @click="toggle(s)"><Power/>{{s.enabled?'停用':'启用'}}</button>
-            <button :disabled="busy" @click="remove(s)"><Trash2/>删除</button>
-          </div>
-        </article>
-      </template>
-    </div>
-  </dialog>
+    </template>
+    <article v-for="s in results" :key="s.id">
+      <div class="name-row"><i class="tile-icon"><BookOpen/></i><b>{{s.name}}</b><span class="state" :class="{on:s.enabled}">{{s.enabled?'已启用':'已停用'}}</span></div>
+      <p>{{s.description}}</p>
+      <small>v{{s.version+1}} · SKILL.md{{s.resourceCount?' + '+s.resourceCount+' 个参考文件':''}}</small>
+      <div class="tools-row">
+        <button :disabled="busy" @click="start(s)"><Pencil/>编辑</button>
+        <button :disabled="busy" @click="toggle(s)"><Power/>{{s.enabled?'停用':'启用'}}</button>
+        <button :disabled="busy" @click="remove(s)"><Trash2/>删除</button>
+      </div>
+    </article>
+  </ResourcePanel>
 </template>
 
 <style scoped src="./config-dialog.css"></style>
 <style scoped>
-dialog { width:min(700px,95vw) }
-.intro { flex-wrap:wrap }
-.intro h3 { margin-right:auto }
-.intro input[hidden] { display:none }
 textarea,select { display:block; margin-top:7px; width:100%; border:1px solid #cdd8df; border-radius:9px; padding:10px; background:white; color:inherit; font-weight:400 }
 textarea { height:35dvh; min-height:160px; resize:vertical; line-height:1.65; font:14px/1.65 ui-monospace,monospace; tab-size:2 }
 small { display:block; margin-top:9px }

@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ArrowLeft, Pencil, Plug, Plus, Power, RefreshCw, Trash2, X } from '@lucide/vue'
+import { Pencil, Plug, Plus, Power, RefreshCw, Trash2 } from '@lucide/vue'
+import ResourcePanel from './ResourcePanel.vue'
 import * as api from './api'
 
-defineProps<{servers:api.McpServer[]}>()
+const props=defineProps<{popup?:boolean;servers:api.McpServer[]}>()
 const emit = defineEmits<{close:[];updated:[servers:api.McpServer[]]}>()
-const modal = ref<HTMLDialogElement>()
 const edit = ref<api.McpEdit>()
 const original = ref<api.McpServer>()
 const busy = ref(false)
@@ -16,6 +16,8 @@ const authNames = {NONE:'无认证',BEARER:'Bearer Token',X_API_KEY:'X-API-Key'}
 const requiresToken = computed(()=>edit.value?.endpoint!==original.value?.endpoint ||
   edit.value?.transport!==original.value?.transport || edit.value?.authType!==original.value?.authType)
 
+const query=ref('')
+const results=computed(()=>props.servers.filter(s=>[s.name,s.endpoint,...s.tools.map(t=>t.name)].join(' ').toLowerCase().includes(query.value.toLowerCase())))
 function clear() { error.value = message.value = '' }
 async function perform(action:()=>Promise<void>) {
   if (busy.value) return
@@ -49,6 +51,7 @@ async function save(data:api.McpEdit,id?:string) {
   if (data.authType==='NONE') data.token = ''
   const saved = await api.saveMcp(data,id)
   back()
+  query.value=''
   message.value = '已保存「'+saved.name+'」'
   await reload()
   if (saved.enabled && !saved.refreshedAt) await discover(saved)
@@ -61,20 +64,19 @@ function remove(item:api.McpServer) {
   if (window.confirm('确认删除「'+item.name+'」和已保存的凭证？'))
     perform(async () => {await api.deleteMcp(item);await reload()})
 }
-onMounted(() => { modal.value?.showModal(); perform(reload) })
+onMounted(() => {  perform(reload) })
 </script>
 
 <template>
-  <dialog ref="modal" @cancel.prevent="!busy && emit('close')" aria-label="MCP 服务管理">
-    <div class="head">
-      <button v-if="edit" :disabled="busy" @click="back" aria-label="返回服务列表"><ArrowLeft/></button>
-      <Plug v-else/>
-      <h2>{{edit?(original?'编辑 MCP 服务':'新增 MCP 服务'):'MCP 服务管理'}}</h2>
-      <button aria-label="关闭" @click="emit('close')" :disabled="busy"><X/></button>
-    </div>
-    <div class="body">
-      <p class="error" v-if="error" role="alert">{{error}}</p>
-      <p class="ok" v-if="message" role="status">{{message}}</p>
+  <ResourcePanel class="mcp-collection" title="MCP 服务" description="连接 MCP 服务并获取工具列表，按智能体授权所需工具。"
+    :icon="Plug" :popup="popup" :editing="!!edit" :edit-title="original?'编辑 MCP 服务':'新增 MCP 服务'" :busy="busy"
+    :message="message" :error="error" v-model:query="query" :count="results.length" :total="servers.length"
+    placeholder="搜索服务或工具名称" empty="还没有 MCP 服务" @cancel="back()" @close="emit('close')">
+    <template #actions>
+      <button class="primary" :disabled="busy" @click="start()"><Plus/>新增服务</button>
+    </template>
+    <template #hint>通过 Streamable HTTP 或 SSE 连接可信的 MCP 服务。</template>
+    <template #form>
       <form v-if="edit" @submit.prevent="perform(()=>save(edit!,original?.id))" autocomplete="off">
         <fieldset :disabled="busy">
           <div class="pair">
@@ -100,43 +102,34 @@ onMounted(() => { modal.value?.showModal(); perform(reload) })
           <button class="primary" :disabled="busy" type="submit">保存服务</button>
         </div>
       </form>
-      <template v-else>
-        <div class="intro">
-          <div><h3>服务与工具</h3><p>刷新列表后，在智能体节点中勾选可用工具。</p></div>
-          <button class="primary" :disabled="busy" @click="start()"><Plus/>新增服务</button>
-        </div>
-        <div v-if="!servers.length && !busy" class="empty"><Plug/><h3>还没有 MCP 服务</h3>
-          <p>通过 Streamable HTTP 或 SSE 连接可信的 MCP 服务。</p>
-        </div>
-        <article v-for="s in servers" :key="s.id">
-          <div class="name-row"><b>{{s.name}}</b><span :class="{on:s.enabled}">{{s.enabled?'已启用':'已停用'}}</span></div>
-          <p>{{s.transport==='SSE'?'SSE':'Streamable HTTP'}} · {{authNames[s.authType]}} · {{s.endpoint}}</p>
-          <details class="tools">
-            <summary>工具列表（{{s.tools.length}}）<small>{{s.refreshedAt?new Date(s.refreshedAt).toLocaleString('zh-CN'):'未获取'}}</small></summary>
-            <p v-if="!s.tools.length">暂无工具</p>
-            <details v-for="tool in s.tools" :key="tool.name">
-              <summary>{{tool.name}}</summary>
-              <p>{{tool.description || '无说明'}}</p>
-              <pre>{{JSON.stringify(tool.inputSchema,null,2)}}</pre>
-            </details>
-          </details>
-          <div class="tools-row">
-            <button @click="perform(()=>discover(s))" :disabled="busy||!s.enabled"><RefreshCw/>{{fetching===s.id?'获取中…':'刷新工具'}}</button>
-            <button @click="start(s)" :disabled="busy"><Pencil/>编辑</button>
-            <button @click="toggle(s)" :disabled="busy"><Power/>{{s.enabled?'停用':'启用'}}</button>
-            <button @click="remove(s)" :disabled="busy"><Trash2/>删除</button>
-          </div>
-        </article>
-      </template>
-    </div>
-  </dialog>
+    </template>
+    <article v-for="s in results" :key="s.id">
+      <div class="name-row"><i class="tile-icon"><Plug/></i><b>{{s.name}}</b><span class="state" :class="{on:s.enabled}">{{s.enabled?'已启用':'已停用'}}</span></div>
+      <p>{{s.transport==='SSE'?'SSE':'Streamable HTTP'}} · {{authNames[s.authType]}}</p><p>{{s.endpoint}}</p>
+      <details class="tool-list">
+        <summary>工具列表（{{s.tools.length}}）<small>{{s.refreshedAt?new Date(s.refreshedAt).toLocaleString('zh-CN'):'未获取'}}</small></summary>
+        <p v-if="!s.tools.length">暂无工具</p>
+        <details v-for="tool in s.tools" :key="tool.name">
+          <summary>{{tool.name}}</summary>
+          <p>{{tool.description || '无说明'}}</p>
+          <pre>{{JSON.stringify(tool.inputSchema,null,2)}}</pre>
+        </details>
+      </details>
+      <div class="tools-row">
+        <button @click="perform(()=>discover(s))" :disabled="busy||!s.enabled"><RefreshCw/>{{fetching===s.id?'获取中…':'刷新工具'}}</button>
+        <button @click="start(s)" :disabled="busy"><Pencil/>编辑</button>
+        <button @click="toggle(s)" :disabled="busy"><Power/>{{s.enabled?'停用':'启用'}}</button>
+        <button @click="remove(s)" :disabled="busy"><Trash2/>删除</button>
+      </div>
+    </article>
+  </ResourcePanel>
 </template>
 
 <style scoped src="./config-dialog.css"></style>
 <style scoped>
 select { display:block; width:100%; padding:10px; border:1px solid #cdd8df; margin-top:7px; border-radius:8px; background:white; color:inherit; font:inherit; font-weight:400 }
-details.tools { position:static; display:block; background:#f5f8fa; border:0; border-radius:8px; padding:2px 10px; margin:12px 0; box-shadow:none }
-.tools details { border-top:1px solid var(--line); padding:0 6px }
-.tools summary { font-weight:600 }
-.tools pre { background:white; max-height:200px; padding:10px; font-size:12px; white-space:pre-wrap; overflow:auto }
+details.tool-list { position:static; display:block; background:#f5f8fa; border:0; border-radius:8px; padding:2px 10px; margin:12px 0; box-shadow:none }
+.tool-list details { border-top:1px solid var(--line); padding:0 6px }
+.tool-list summary { font-weight:600 }
+.tool-list pre { background:white; max-height:200px; padding:10px; font-size:12px; white-space:pre-wrap; overflow:auto }
 </style>

@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowUp, Bot, ChevronLeft, ChevronRight, CircleCheck, CircleX, Clock3, FileClock,
-  ListTree, LoaderCircle, LogOut, MessagesSquare, PanelLeft, Plus, Workflow as Graph, X } from '@lucide/vue'
+  ListTree, LoaderCircle, MessagesSquare, PanelLeft, Plus, Workflow as Graph, X } from '@lucide/vue'
 import * as api from './api'
 import { catalog } from './nodes'
 import { externalAccess, accessNotice, type Workflow } from './workflow'
 
 const agents = defineModel<api.AgentProfile[]>('agents',{required:true})
-const props = defineProps<{skills:api.Skill[]; servers:api.McpServer[]; workflow:Workflow; base?:api.Binding; dirty:boolean}>()
-const emit = defineEmits<{ saved:[snapshot:api.Snapshot]; open:[snapshot:api.Snapshot]; editor:[]; logout:[] }>()
+const props = defineProps<{models:api.ModelProfile[]; skills:api.Skill[]; servers:api.McpServer[]; workflow:Workflow; base?:api.Binding; dirty:boolean}>()
+const emit = defineEmits<{ saved:[snapshot:api.Snapshot]; open:[snapshot:api.Snapshot]; editor:[] }>()
 const key = 'agent-graph.chat'
 const list = ref<api.Chat[]>([])
 const page = ref(0)
@@ -32,6 +32,17 @@ const mode = ref('')
 const target = computed(() => chat.value ? [chat.value.workflowId,chat.value.revision] as const :
   current.value ? [current.value.id,current.value.revision] as const : null)
 const pinned = ref<Workflow>()
+const modelInfo = computed(()=>{
+  const nodes=(pinned.value ?? props.workflow).nodes.filter(n=>n.type==='AGENT'||n.type==='LLM')
+  if (nodes.length!==1 || !ready.value) return ''
+  const node=nodes[0]!
+  const agent=agents.value.find(a=>a.id===node.agentId)
+  if (node.agentId && !agent?.enabled) return '引用的智能体缺失或已停用'
+  const id=agent ? agent.modelId : node.modelId
+  if (!id) return mode.value==='demo' ? '当前为演示回显，请在智能体或节点配置中选择模型。' : '使用系统默认模型'
+  const model=props.models.find(m=>m.id===id)
+  return model?.enabled ? '使用模型 · '+model.name+' / '+model.modelName : '引用的模型缺失或已停用'
+})
 const external = computed(() => externalAccess(pinned.value ?? props.workflow, mode.value, agents.value))
 const ready = computed(() => !!mode.value && (!target.value || !!pinned.value))
 const sidebar = ref(window.innerWidth > 900)
@@ -219,7 +230,7 @@ onMounted(() => task(async () => {
 <template>
   <div class="room" :class="{sidebar,inspector}">
     <aside v-if="sidebar" class="sessions">
-      <div class="brand"><span class="logo"><Graph/></span>Agent Graph
+      <div class="brand"><MessagesSquare/>对话
         <button class="compact" @click="sidebar=false" aria-label="关闭侧栏"><X/></button>
       </div>
       <button class="primary" @click="fresh" :disabled="pending"><Plus/>新对话</button>
@@ -237,7 +248,6 @@ onMounted(() => task(async () => {
         {{page+1}}
         <button aria-label="下一页" :disabled="pending||!more" @click="task(()=>loadList(page+1))"><ChevronRight/></button>
       </div>
-      <div class="account"><span> A </span>admin<button title="退出登录" aria-label="退出登录" @click="emit('logout')"><LogOut/></button></div>
     </aside>
     <section class="center">
       <div class="top">
@@ -256,7 +266,7 @@ onMounted(() => task(async () => {
         <div class="welcome" v-if="!chat">
           <span><MessagesSquare/></span>
           <h1>{{name}}</h1>
-          <p>输入消息，沿工作流执行一轮对话。</p>
+          <p>{{modelInfo || '输入消息，沿工作流执行一轮对话。'}}</p>
           <p>{{needsSave?'首次发送会先保存当前画布。':'对话将固定使用 V'+version+'，每轮都可以回看节点轨迹。'}}</p>
         </div>
         <button class="older" v-if="earlier" @click="task(older)" :disabled="pending">查看更早的消息</button>
@@ -331,10 +341,10 @@ onMounted(() => task(async () => {
 .intermediate { white-space:pre-wrap; overflow-wrap:anywhere; padding:10px; margin-top:8px; background:#f3f7fa; border-radius:8px }
 .decisions { justify-content:center; padding:12px }
 
-.room { grid-row:1/-1; display:flex; min-height:0; height:100dvh; background:white; overflow:hidden; border:0 }
+.room { position:relative; display:flex; min-height:0; height:100dvh; background:white; overflow:hidden; border:0 }
 .sessions,.center { display:flex; flex-direction:column; min-width:0 }
 .sessions { width:242px; flex:none; background:#f5f8fa; border-right:1px solid var(--line); padding:0 14px }
-.brand,.account,.pages,.top,.bar,.log small,.assistant { display:flex; align-items:center; gap:9px }
+.brand,.pages,.top,.bar,.log small,.assistant { display:flex; align-items:center; gap:9px }
 .brand { height:68px; flex:none; font-size:18px; font-weight:700; padding-left:5px }
 .sessions h3 { margin:26px 8px 10px; color:var(--muted); font-weight:500 }
 .entries { flex:1; overflow:auto }
@@ -344,9 +354,8 @@ onMounted(() => task(async () => {
 .entries p { padding:10px; line-height:1.8 }
 .active,.active:hover:not(:disabled) { background:#dcf1ec; color:#086f63 }
 .pages { justify-content:center }
-.account { border-top:1px solid var(--line); padding:14px 6px }
-.account span,.avatar,.welcome span { display:grid; place-items:center; width:32px; height:32px; border-radius:10px; background:var(--soft); color:var(--teal); font-weight:600; flex:none }
-.account button,.toggle,.debug .top button,.compact { margin-left:auto }
+.avatar,.welcome span { display:grid; place-items:center; width:32px; height:32px; border-radius:10px; background:var(--soft); color:var(--teal); font-weight:600; flex:none }
+.toggle,.debug .top button,.compact { margin-left:auto }
 .center { flex:1 }
 .top { height:68px; padding:0 14px; border-bottom:1px solid var(--line); flex:none; gap:5px }
 .top button { padding:9px }

@@ -82,7 +82,7 @@ test('discover paged HTTP and SSE tools, scope by node and disambiguate duplicat
     page.on('dialog', d=>d.accept())
     const suffix = String(Date.now())
     const button = (name:string) => page.getByRole('button',{name,exact:true})
-    const row = (name:string) => page.locator('dialog article').filter({hasText:name+suffix})
+    const row = (name:string) => page.locator('.tiles article').filter({hasText:name+suffix})
     await button('MCP 服务').click()
     for (const [name,url,transport,auth] of [['A',a.url+'/mcp','STREAMABLE_HTTP','BEARER'],['B',b.url+'/sse','SSE','X_API_KEY']]) {
       await button('新增服务').click()
@@ -101,7 +101,7 @@ test('discover paged HTTP and SSE tools, scope by node and disambiguate duplicat
     await row('A').getByText('编辑').click()
     await expect(page.getByLabel('认证凭证')).toHaveValue('')
     await button('取消').click()
-    await button('关闭').click()
+    await button('返回画布').click()
     await button('模型管理').click()
     await button('新增模型').click()
     await page.getByLabel('显示名称').fill('工具模型'+suffix)
@@ -109,8 +109,8 @@ test('discover paged HTTP and SSE tools, scope by node and disambiguate duplicat
     await page.getByLabel('服务地址').fill(a.url+'/v1')
     await page.getByLabel('API Key').fill('local')
     await button('保存模型').click()
-    await expect(page.locator('dialog article').filter({hasText:'工具模型'+suffix})).toBeVisible()
-    await button('关闭').click()
+    await expect(page.locator('.tiles article').filter({hasText:'工具模型'+suffix})).toBeVisible()
+    await button('返回画布').click()
     const flow = {version:1,name:'MCP regression '+suffix,nodes:['START','AGENT','AGENT','END'].map((type,i)=>({
       id:'n'+i,type,label:'node'+i,value:type==='AGENT'?'query':'',x:0,y:i*150,
     })),edges:[0,1,2].map(i=>({source:'n'+i,target:'n'+(i+1)}))}
@@ -122,7 +122,14 @@ test('discover paged HTTP and SSE tools, scope by node and disambiguate duplicat
       const option = page.locator('#node-model option').filter({hasText:'工具模型'+suffix})
       await page.locator('#node-model').selectOption((await option.getAttribute('value'))!)
       await tool('B').check()
-      if (i===0) await tool('A').check()
+      if (i===0) {
+        const service=page.getByLabel('筛选 MCP 服务')
+        await service.selectOption((await service.locator('option').filter({hasText:'A'+suffix}).getAttribute('value'))!)
+        await expect(tool('B')).toHaveCount(0)
+        await tool('A').check()
+        await service.selectOption('')
+        await expect(tool('B')).toBeChecked()
+      }
       else await expect(tool('A')).not.toBeChecked()
     }
     const download = page.waitForEvent('download')
@@ -161,7 +168,7 @@ test('discover paged HTTP and SSE tools, scope by node and disambiguate duplicat
     a.state.removed = true
     await row('A').getByText('刷新工具').click()
     await expect(row('A')).toContainText('工具列表（1）')
-    await button('关闭').click()
+    await button('返回画布').click()
     await button('校验').click()
     await expect(page.getByRole('status')).toContainText('工具不可用')
   } finally {a.close(); b.close()}

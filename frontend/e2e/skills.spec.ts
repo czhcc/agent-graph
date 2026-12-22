@@ -35,7 +35,7 @@ test('import and edit skills, load only node grants and persist skill traces', a
     const addr=server.address()
     if (!addr || typeof addr==='string') throw new Error('missing test port')
     const button=(name:string)=>page.getByRole('button',{name,exact:true})
-    const row=(name:string)=>page.locator('dialog article').filter({hasText:name})
+    const row=(name:string)=>page.locator('.tiles article').filter({hasText:name})
     const check=(name:string)=>page.getByRole('checkbox',{name,exact:true})
     await login(page)
     page.on('dialog',d=>d.accept())
@@ -54,7 +54,7 @@ test('import and edit skills, load only node grants and persist skill traces', a
     await page.getByLabel('SKILL.md',{exact:true}).fill(markdown(c,'review-body'))
     await button('保存 Skill').click()
     await expect(row(c)).toBeVisible()
-    await button('关闭').click()
+    await button('返回画布').click()
     await button('模型管理').click()
     await button('新增模型').click()
     await page.getByLabel('显示名称').fill('技能模型'+suffix)
@@ -63,7 +63,7 @@ test('import and edit skills, load only node grants and persist skill traces', a
     await page.getByLabel('API Key').fill('local')
     await button('保存模型').click()
     await expect(row('技能模型'+suffix)).toBeVisible()
-    await button('关闭').click()
+    await button('返回画布').click()
     const flow={version:1,name:'skills '+suffix,nodes:['START','AGENT','AGENT','END'].map((type,i)=>({
       id:'n'+i,type,label:'node'+i,value:i===1?'first-agent':i===2?'second-agent':'',x:0,y:i*150,
     })),edges:[0,1,2].map(i=>({source:'n'+i,target:'n'+(i+1)}))}
@@ -114,7 +114,7 @@ test('import and edit skills, load only node grants and persist skill traces', a
     await expect(page.getByRole('alert')).toContainText('仍引用')
     await row(a).getByText('停用',{exact:true}).click()
     await expect(row(a)).toContainText('已停用')
-    await button('关闭').click()
+    await button('返回画布').click()
     await button('校验').click()
     await expect(page.getByRole('status')).toContainText('Skill 已停用')
   } finally {

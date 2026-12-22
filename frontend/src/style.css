@@ -9,7 +9,7 @@
 }
 * { box-sizing:border-box }
 body, h2, h3, p { margin:0 }
-#app { display:grid; grid-template-rows:68px minmax(0,1fr) 32px; height:100dvh; min-height:560px }
+.login { min-height:100dvh }
 button, input, textarea { font:inherit; color:inherit }
 button, header, footer, nav, .actions, h2, h3, .save, .name, .identity, .route, .card-title, .tools, .notice {
   display:flex; align-items:center; gap:8px
@@ -125,7 +125,6 @@ footer i { height:12px; border-right:1px solid var(--line); margin:0 5px }
   .name input { width:125px }
 }
 @media(max-width:630px) {
-  #app { height:auto; min-height:100dvh; grid-template-rows:auto auto 34px }
   header { flex-wrap:wrap; padding:8px 12px }
   .actions { width:100%; justify-content:space-between }
   main { grid-template-columns:58px minmax(0,1fr); grid-template-rows:510px auto }
@@ -138,59 +137,27 @@ footer i { height:12px; border-right:1px solid var(--line); margin:0 5px }
 .history,.actions .save-version { color:var(--teal); background:var(--soft); font-weight:600 }
 .history { font-size:12px; padding:6px 9px }
 .actions .save-version:hover,.history:hover:not(:disabled) { background:#cbeee5 }
-@media(max-width:1140px) {
-  header { padding:0 12px; gap:7px }
-  .actions button { padding:8px; gap:5px }
-  .name input { width:120px }
-  .actions { gap:2px }
-  .save { display:none }
-}
-@media(max-width:980px) {
-  header strong,.divider { display:none }
-  .actions button[title$="JSON"] { font-size:0; gap:0 }
-}
-@media(max-width:760px) {
-  #app { grid-template-rows:auto minmax(0,1fr) 32px }
-  header { flex-wrap:wrap; padding:8px 12px }
-  .actions { width:100%; justify-content:space-between }
-  .actions button { padding:7px; font-size:13px }
-}
-@media(max-width:630px) {
-  #app { grid-template-rows:auto auto 34px }
-  .actions button { padding:7px 4px; font-size:12px; margin:0 }
-}
 .chat-entry { color:var(--teal); font-weight:600 }
-@media(max-width:1270px) {
-  header { gap:5px; padding:0 12px }
-  .actions { gap:2px }
+@media(max-width:1310px) {
+  header { gap:6px; padding:0 10px }
+  .actions { gap:3px }
   .actions button { padding:8px; gap:5px }
   .name input { width:125px }
 }
-@media(max-width:1120px) {
-  header strong,.divider { display:none }
+@media(max-width:1180px) {
   .actions button[title$="JSON"] { font-size:0; gap:0 }
 }
 @media(max-width:860px) {
-  #app { grid-template-rows:auto minmax(0,1fr) 32px }
   header { flex-wrap:wrap; padding:8px 12px }
   .actions { width:100%; justify-content:space-between; flex-wrap:wrap }
 }
-@media(max-width:630px) { #app { grid-template-rows:auto auto 34px } }
+@media(max-width:630px) {
+  .actions button { padding:7px 4px; font-size:12px; margin:0 }
+}
 .model-heading { display:flex; justify-content:space-between; align-items:center; margin-top:18px }
 .model-heading button { font-size:12px; color:var(--teal); padding:5px; gap:4px }
 #node-model,#node-agent { width:100%; padding:9px; border:1px solid #d6dee7; border-radius:8px; background:white; color:inherit; font:inherit; margin-top:5px }
 .form .model-error { color:#b7394b }
-@media(max-width:1650px) {
-  header { padding:0 12px; gap:7px }
-  .actions { gap:3px }
-  .actions button { padding:8px; gap:5px }
-}
-@media(max-width:1230px) {
-  .actions button[title$="JSON"], .actions button[title="模型管理"] { font-size:0; gap:0 }
-}
-@media(max-width:970px) {
-  .actions button[title="工作流库"], .actions button[title="保存版本"] { font-size:0; gap:0 }
-}
 .agent-preview { background:#f6f9fb; border-radius:10px; padding:12px; margin-top:12px; border:1px solid var(--line); overflow-wrap:anywhere }
 .agent-preview .name-row { display:flex; align-items:center; justify-content:space-between; color:var(--teal) }
 .agent-preview button { padding:4px; font-size:12px }
@@ -198,15 +165,7 @@ footer i { height:12px; border-right:1px solid var(--line); margin:0 5px }
 .agent-preview p { margin:4px 0 0; color:inherit; line-height:1.55 }
 .agent-prompt { max-height:180px; overflow:auto; white-space:pre-wrap }
 .save-agent { width:100%; margin-top:18px; color:var(--teal) }
-@media(max-width:1550px) {
-  .actions button[title$="JSON"], .actions button[title="工作流库"] { font-size:0; gap:0 }
-}
-@media(max-width:1330px) {
-  .actions button[title="模型管理"],.actions button[title="Skill 管理"],.actions button[title="MCP 服务"] { font-size:0; gap:0 }
-}
-@media(max-width:1110px) {
-  .actions button[title="智能体管理"] { font-size:0; gap:0 }
-}
+
 
 .LLM,.CLASSIFY,.EXTRACT { --fg:#6940c4; --bg:#f1ecff }
 .KNOWLEDGE,.DOCUMENT,.INPUT,.OUTPUT { --fg:#027e74; --bg:#e1f7f2 }

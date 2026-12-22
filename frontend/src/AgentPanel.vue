@@ -1,18 +1,18 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ArrowLeft, Bot, Cpu, Pencil, Plus, Power, Trash2, X } from '@lucide/vue'
+import { Bot, Cpu, Pencil, Plus, Power, Trash2 } from '@lucide/vue'
+import ResourcePanel from './ResourcePanel.vue'
 import * as api from './api'
 import ToolPicker from './ToolPicker.vue'
 import SkillPicker from './SkillPicker.vue'
 
-const props=defineProps<{
+const props=defineProps<{popup?:boolean; selectable?:boolean;
   agents:api.AgentProfile[]; models:api.ModelProfile[]; servers:api.McpServer[]; skills:api.Skill[]
   mode:string; editId?:string; seed?:api.AgentConfig
 }>()
 const emit=defineEmits<{
   close:[]; updated:[agents:api.AgentProfile[]]; manage:[kind:'model'|'mcp'|'skill']; use:[id:string]
 }>()
-const modal=ref<HTMLDialogElement>()
 const draft=ref<api.AgentConfig>()
 const original=ref<api.AgentProfile>()
 const busy=ref(false)
@@ -21,19 +21,18 @@ const message=ref('')
 const query=ref('')
 let baseline=''
 const modelName=(id?:string|null)=>id ? props.models.find(m=>m.id===id)?.name ?? '模型缺失'
-  : props.mode==='demo'?'系统默认 · 本地演示':'系统默认'
+  : props.mode==='demo'?'系统默认 · 演示回显':'系统默认'
 const results=computed(()=>props.agents.filter(a=>
   (a.name+' '+modelName(a.modelId)).toLowerCase().includes(query.value.toLowerCase())))
 function reset() {
   error.value=message.value=''
-  modal.value?.scrollTo(0,0)
 }
 async function perform(action:()=>Promise<void>) {
   if (busy.value) return
   busy.value=true
   reset()
   try { await action() }
-  catch (err) { error.value=(err as Error).message;modal.value?.scrollTo(0,0) }
+  catch (err) { error.value=(err as Error).message }
   finally { busy.value=false }
 }
 function start(profile?:api.AgentProfile,seed?:api.AgentConfig) {
@@ -44,11 +43,11 @@ function start(profile?:api.AgentProfile,seed?:api.AgentConfig) {
     enabled:s?.enabled ?? true,skillIds:[...s?.skillIds ?? []],mcpTools:[...s?.mcpTools ?? []]}
   baseline=JSON.stringify(draft.value)
 }
-function leave(close=false) {
+function leave() {
   if (busy.value || (draft.value && baseline!==JSON.stringify(draft.value) && !window.confirm('放弃尚未保存的修改？'))) return
   reset()
   draft.value=undefined
-  if (close || props.editId || props.seed) emit('close')
+  if (props.editId || props.seed) emit('close')
 }
 async function reload() {
   const agents=await api.agents()
@@ -76,7 +75,6 @@ function remove(s:api.AgentProfile) {
     perform(async ()=>{await api.deleteAgent(s);await reload()})
 }
 onMounted(()=>{
-  modal.value?.showModal()
   perform(async ()=>{
     const agents=await reload()
     if (props.editId) {
@@ -89,16 +87,15 @@ onMounted(()=>{
 </script>
 
 <template>
-  <dialog ref="modal" aria-label="智能体管理" @cancel.prevent="leave(!draft)">
-    <div class="head">
-      <button v-if="draft && !seed && !editId" :disabled="busy" aria-label="返回智能体列表" @click="leave()"><ArrowLeft/></button>
-      <Bot v-else/>
-      <h2>{{draft ? (original?'编辑智能体':'新建智能体') : '智能体管理'}}</h2>
-      <button aria-label="关闭" :disabled="busy" @click="leave(true)"><X/></button>
-    </div>
-    <div class="body">
-      <p v-if="error" role="alert" class="error">{{error}}</p>
-      <p v-if="message" role="status" class="ok">{{message}}</p>
+  <ResourcePanel class="agent-collection" title="智能体管理" description="为智能体选择模型、MCP 工具和 Skill，在工作流中重复使用。"
+    :icon="Bot" :popup="popup" :editing="!!draft" :edit-title="original?'编辑智能体':'新建智能体'" :busy="busy"
+    :message="message" :error="error" v-model:query="query" :count="results.length" :total="agents.length"
+    placeholder="搜索智能体或模型名称" empty="还没有智能体" @cancel="leave()" @close="emit('close')">
+    <template #actions>
+      <button class="primary" :disabled="busy" @click="start()"><Plus/>新建智能体</button>
+    </template>
+    <template #hint>点击「新建智能体」，或在画布中将节点另存为智能体。</template>
+    <template #form>
       <form v-if="draft" @submit.prevent="save">
         <fieldset :disabled="busy">
           <div class="pair">
@@ -139,36 +136,24 @@ onMounted(()=>{
           <button class="primary" :disabled="busy" type="submit">{{seed && draft.enabled?'保存并使用':'保存智能体'}}</button>
         </div>
       </form>
-      <template v-else>
-        <div class="intro">
-          <div><h3>全部智能体 · {{agents.length}}</h3><p>配置一次，可在多个工作流中使用。</p></div>
-          <button class="primary" :disabled="busy" @click="start()"><Plus/>新建智能体</button>
-        </div>
-        <input type="search" v-if="agents.length" v-model.trim="query" aria-label="查找智能体" placeholder="搜索智能体或模型名称"/>
-        <div v-if="!results.length && !busy" class="empty">
-          <Bot/><h3>{{agents.length?'未找到匹配的智能体':'还没有智能体'}}</h3>
-          <p v-if="!agents.length">新建智能体，或在画布中将现有节点配置另存为智能体。</p>
-        </div>
-        <article v-for="s in results" :key="s.id">
-          <div class="name-row"><b>{{s.name}}</b><span :class="{on:s.enabled}">{{s.enabled?'已启用':'已停用'}}</span><small>v{{s.version+1}}</small></div>
-          <p class="prompt">{{s.systemPrompt}}</p>
-          <div class="tags"><span>{{modelName(s.modelId)}}</span><span>MCP 工具 · {{s.mcpTools.length}}</span><span>Skill · {{s.skillIds.length}}</span></div>
-          <div class="tools-row">
-            <button :disabled="busy" @click="start(s)"><Pencil/>编辑</button>
-            <button :disabled="busy" @click="toggle(s)"><Power/>{{s.enabled?'停用':'启用'}}</button>
-            <button :disabled="busy" @click="remove(s)"><Trash2/>删除</button>
-          </div>
-        </article>
-      </template>
-    </div>
-  </dialog>
+    </template>
+    <article v-for="s in results" :key="s.id">
+      <div class="name-row"><i class="tile-icon"><Bot/></i><b>{{s.name}}</b><span class="state" :class="{on:s.enabled}">{{s.enabled?'已启用':'已停用'}}</span><small>v{{s.version+1}}</small></div>
+      <p class="prompt">{{s.systemPrompt}}</p>
+      <div class="tags"><span :class="{demo:!s.modelId&&mode==='demo'}">{{modelName(s.modelId)}}</span><span>MCP 工具 · {{s.mcpTools.length}}</span><span>Skill · {{s.skillIds.length}}</span></div>
+      <div class="tools-row">
+        <button v-if="selectable" :disabled="busy||!s.enabled" @click="emit('use',s.id);emit('close')">使用</button>
+        <button :disabled="busy" @click="start(s)"><Pencil/>编辑</button>
+        <button :disabled="busy" @click="toggle(s)"><Power/>{{s.enabled?'停用':'启用'}}</button>
+        <button :disabled="busy" @click="remove(s)"><Trash2/>删除</button>
+      </div>
+    </article>
+  </ResourcePanel>
 </template>
 
 <style scoped src="./config-dialog.css"></style>
 <style scoped>
-dialog { width:min(800px,95vw) }
 .end { position:sticky; bottom:0; background:white; padding:12px 22px; border-top:1px solid var(--line); margin:16px -22px -22px }
-.head { z-index:1 }
 .pair { grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px }
 .pair.form { padding:0 }
 .pair:not(.form) .model-heading { margin:0; height:20px }

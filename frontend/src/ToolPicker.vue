@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Plug, X } from '@lucide/vue'
 import type { McpServer } from './api'
 import type { ToolRef } from './workflow'
@@ -7,9 +7,14 @@ import type { ToolRef } from './workflow'
 const props = defineProps<{servers:McpServer[]; selected:ToolRef[]; disabled:boolean}>()
 const emit = defineEmits<{manage:[];change:[tools:ToolRef[]]}>()
 const query = ref('')
+const serviceId = ref('')
+const available = computed(()=>props.servers.filter(s=>s.enabled))
+watch(available, items=>{
+  if (!items.some(s=>s.id===serviceId.value)) serviceId.value=''
+})
 const groups = computed(() => {
   const q = query.value.toLowerCase()
-  return props.servers.filter(s=>s.enabled).map(s=>({
+  return available.value.filter(s=>!serviceId.value || serviceId.value===s.id).map(s=>({
     id:s.id,name:s.name,count:props.selected.filter(t=>t.serverId===s.id).length,
     tools:s.tools.filter(t=>[s.name,t.name,t.description].some(v=>v.toLowerCase().includes(q))),
   })).filter(s=>s.tools.length)
@@ -33,7 +38,11 @@ function toggle(serverId:string,name:string) {
   <p>智能体仅可调用已勾选的工具。</p>
   <button type="button" v-for="t in unavailable" :key="t.serverId+t.name" class="missing" :disabled="disabled"
     @click="toggle(t.serverId,t.name)">已失效 · {{servers.find(s=>s.id===t.serverId)?.name||t.serverId.slice(0,8)}} / {{t.name}} <X/></button>
-  <input v-if="servers.length" v-model.trim="query" type="search" aria-label="查找工具" placeholder="搜索服务、工具名或说明"/>
+  <select v-if="available.length" v-model="serviceId" aria-label="筛选 MCP 服务">
+    <option value="">全部 MCP 服务</option>
+    <option v-for="s in available" :key="s.id" :value="s.id">{{s.name}} · {{s.tools.length}} 个工具</option>
+  </select>
+  <input v-if="available.length" v-model.trim="query" type="search" aria-label="查找工具" placeholder="搜索服务、工具名或说明"/>
   <div class="picker">
     <details v-for="s in groups" :key="s.id" open>
       <summary>{{s.name}}<small>已选 {{s.count}}</small></summary>

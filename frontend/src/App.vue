@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { Background, Handle, Position, VueFlow, setupVueFlow, type Connection, type Edge } from '@xyflow/vue'
-import { BookOpen, Plug, Cpu, LogOut, MessagesSquare, Bot, Check, FolderOpen, Save, History, CircleCheck, Download, GripVertical,
+import { PanelLeftClose, PanelLeftOpen, ArrowLeft, BookOpen, Plug, Cpu, LogOut, MessagesSquare, Bot, Check, FolderOpen, Save, History, CircleCheck, Download, GripVertical,
   LayoutGrid, ListChecks, Maximize, Minus, Pencil, Play, Plus, RotateCcw, SlidersHorizontal,
   SquareTerminal, Trash2, Upload, Workflow as GraphLogo, Zap } from '@lucide/vue'
 import { catalog, groups, ports } from './nodes'
@@ -17,15 +17,33 @@ import McpPanel from './McpPanel.vue'
 import ToolPicker from './ToolPicker.vue'
 import ModelPanel from './ModelPanel.vue'
 import ChatRoom from './ChatRoom.vue'
+import WorkflowLibrary from './WorkflowLibrary.vue'
 import VersionPanel from './VersionPanel.vue'
 import sample from './example.json'
 import approval from './approval.json'
 
 defineEmits<{ logout: [] }>()
-const chat = ref(!!sessionStorage.getItem('agent-graph.chat'))
+defineProps<{user:string}>()
+const menus = [
+  {id:'chat', title:'对话', icon:MessagesSquare},
+  {id:'agents', title:'智能体管理', icon:Bot},
+  {id:'models', title:'模型管理', icon:Cpu},
+  {id:'mcp', title:'MCP 服务', icon:Plug},
+  {id:'skills', title:'Skill 管理', icon:BookOpen},
+  {id:'flows', title:'工作流库', icon:FolderOpen},
+] as const
+type Page = typeof menus[number]['id'] | 'editor'
+const previous=sessionStorage.getItem('agent-graph.view')
+const view=ref<Page>(previous==='editor' ? previous : menus.find(m=>m.id===previous)?.id ??
+  (sessionStorage.getItem('agent-graph.chat') ? 'chat' : 'flows'))
+const collapsed=ref(window.innerWidth<1100)
+watch(view,page=>sessionStorage.setItem('agent-graph.view',page))
+function go(page:Page) {
+  if (view.value==='editor' && page==='chat') sessionStorage.removeItem('agent-graph.chat')
+  view.value=page
+}
 function backToEditor() {
-  sessionStorage.removeItem('agent-graph.chat')
-  chat.value = false
+  go('editor')
   nextTick(() => fitView(fitOptions))
 }
 const search = ref('')
@@ -57,11 +75,11 @@ const servers = ref<api.McpServer[]>([])
 const models = ref<api.ModelProfile[]>([])
 const lookup = (id?:string) => models.value.find(m => m.id === id)
 function modelLabel(id?:string) {
-  if (!id) return mode.value === 'demo' ? '系统默认 · 本地演示' : '系统默认'
+  if (!id) return mode.value === 'demo' ? '系统默认 · 演示回显' : '系统默认'
   const item = lookup(id)
   return item ? item.name + (item.enabled ? '' : ' · 已停用') : '模型缺失 · 请重新选择'
 }
-const versionPanel = ref<'library'|'history'|'save'>()
+const versionPanel = ref<'history'|'save'>()
 function restore() {
   try {
     const raw = localStorage.getItem(storageKey) ?? example
@@ -159,11 +177,13 @@ watch([json, base], () => {
 })
 onMounted(async () => {
   try {
-    mode.value = (await api.runtime()).mode
-    models.value = await api.models()
-    servers.value = await api.mcpServers()
-    skills.value = await api.skills()
-    agents.value = await api.agents()
+    await Promise.all([
+      api.runtime().then(r=>mode.value=r.mode),
+      api.models().then(items=>models.value=items),
+      api.mcpServers().then(items=>servers.value=items),
+      api.skills().then(items=>skills.value=items),
+      api.agents().then(items=>agents.value=items),
+    ])
   }
   catch { notice('后端未连接，仍可编辑和导出', true) }
 })
@@ -202,11 +222,13 @@ function removeNode() {
   edges.value = edges.value.filter(e => e.source !== id && e.target !== id)
   focusId.value = ''
 }
-function replace(raw: string, warning = '') {
+function replace(raw: string, warning = '', focus?:string) {
   const incoming = readFlow(raw)
-  if (!window.confirm(warning + '将替换当前画布，继续前可先取消并导出草稿。')) return
+  if ((dirty.value || warning || view.value==='editor') && !window.confirm(warning + '将替换当前画布，继续前可先取消并导出草稿。')) return
   base.value = undefined
+  go('editor')
   applyCanvas(incoming)
+  if (focus) select(focus)
 }
 function bind(snapshot: api.Snapshot, loadCanvas: boolean) {
   const incoming = readFlow(JSON.stringify(snapshot.workflow))
@@ -240,15 +262,16 @@ async function importFile() {
   } catch (e) { notice('导入失败 · ' + (e as Error).message, true) }
   finally { if (file.value) file.value.value = '' }
 }
-function createWorkflow() {
+function createWorkflow(withAgent=false) {
   replace(JSON.stringify({
-    version:1, name:'新工作流',
+    version:1, name:withAgent?'智能体对话':'新工作流',
     nodes: [
       {id:'start', type:'START', label:'开始', value:'', x:0, y:0},
+      ...(withAgent ? [{id:'assistant', type:'AGENT', label:'智能体', value:'你是一位乐于助人的助手。', x:0, y:180}] : []),
       {id:'end', type:'END', label:'结束', value:'', x:0, y:360},
     ],
-    edges: [{source:'start', target:'end'}],
-  }))
+    edges: withAgent ? [{source:'start',target:'assistant'},{source:'assistant',target:'end'}] : [{source:'start', target:'end'}],
+  }), '', withAgent ? 'assistant' : undefined)
 }
 function download() {
   const link = document.createElement('a')
@@ -283,13 +306,49 @@ async function submit(run: boolean) {
 </script>
 
 <template>
-  <ChatRoom v-if="chat" v-model:agents="agents" :skills="skills" :servers="servers" :workflow="flow" :base="base" :dirty="dirty"
-    @saved="bind($event,false)" @editor="backToEditor" @logout="$emit('logout')"
+  <div class="workbench" :class="{collapsed}">
+    <aside class="side-menu">
+      <div class="identity"><span class="logo"><GraphLogo/></span><strong>Agent Graph</strong></div>
+      <div role="navigation" aria-label="主菜单">
+        <button v-for="item in menus" :key="item.id" :title="item.title" :aria-label="item.title"
+          :aria-current="(view==='editor'?'flows':view)===item.id?'page':undefined"
+          :disabled="busy" @click="go(item.id)">
+          <component :is="item.icon"/><span>{{item.title}}</span>
+        </button>
+      </div>
+      <button v-if="view!=='editor'" class="resume" aria-label="返回画布" :title="'返回画布 · '+name" @click="backToEditor">
+        <GraphLogo/><span>返回画布<small>{{name}}</small></span>
+      </button>
+      <div class="menu-bottom">
+        <button class="collapse" :aria-label="collapsed?'展开菜单':'收起菜单'" @click="collapsed=!collapsed">
+          <PanelLeftOpen v-if="collapsed"/><PanelLeftClose v-else/><span>收起菜单</span>
+        </button>
+        <div class="profile">
+          <span>{{user[0]?.toUpperCase()}}</span><b>{{user}}</b>
+          <button title="退出登录" aria-label="退出登录" @click="$emit('logout')"><LogOut/></button>
+        </div>
+      </div>
+    </aside>
+    <div class="work-area">
+  <WorkflowLibrary v-if="view==='flows'" :dirty="dirty" :base="base"
+    @create="createWorkflow" @sample="replace($event==='approval'?JSON.stringify(approval):example)"
+    @loaded="bind($event,true);backToEditor()" @archived="id=>{if(base?.id===id) base=undefined}"/>
+  <AgentPanel v-if="view==='agents'||agentPanel" v-bind="agentPanel ?? {}" :popup="!!agentPanel"
+    :selectable="!!agentPanel&&!agentPanel.editId&&!agentPanel.seed" :agents="agents" :models="models" :mode="mode"
+    :servers="servers" :skills="skills" @manage="manage" @updated="agents=$event;result=undefined"
+    @use="nodeAgent=$event" @close="agentPanel=undefined"/>
+  <SkillPanel v-if="view==='skills'||skillPanel" :popup="skillPanel" :skills="skills" @close="skillPanel=false"
+    @updated="skills=$event;result=undefined"/>
+  <McpPanel v-if="view==='mcp'||mcpPanel" :popup="mcpPanel" :servers="servers" @close="mcpPanel=false"
+    @updated="servers=$event;result=undefined"/>
+  <ModelPanel v-if="view==='models'||modelPanel" :popup="modelPanel" :models="models" @close="modelPanel=false"
+    @updated="models=$event;result=undefined"/>
+  <ChatRoom v-if="view==='chat'" :models="models" v-model:agents="agents" :skills="skills" :servers="servers" :workflow="flow" :base="base" :dirty="dirty"
+    @saved="bind($event,false)" @editor="backToEditor"
     @open="bind($event,true);backToEditor()"/>
-  <template v-else>
+  <div v-if="view==='editor'" class="editor">
   <header>
-    <div class="logo"><GraphLogo :size="23" /></div><strong>Agent Graph</strong>
-    <span class="divider"></span>
+    <button title="返回工作流库" aria-label="返回工作流库" :disabled="busy" @click="go('flows')"><ArrowLeft/></button>
     <label class="name"><input v-model="name" maxlength="80" aria-label="工作流名称" /><Pencil :size="14" /></label>
     <span class="save" v-if="!saved">本地保存失败，请导出</span>
     <span class="save" v-else-if="!base"><Check :size="14"/>本地草稿</span>
@@ -297,36 +356,20 @@ async function submit(run: boolean) {
       <History/> V{{base.revision}}{{dirty ? ' · 已修改' : ''}}
     </button>
     <div class="actions">
-      <button title="对话" class="chat-entry" @click="chat=true" :disabled="busy"><MessagesSquare/>对话</button>
-      <button title="智能体管理" aria-label="智能体管理" @click="agentPanel={}" :disabled="busy"><Bot/>智能体管理</button>
-      <button title="模型管理" aria-label="模型管理" @click="modelPanel=true" :disabled="busy"><Cpu/>模型管理</button>
-      <button title="MCP 服务" aria-label="MCP 服务" @click="mcpPanel=true" :disabled="busy"><Plug/>MCP 服务</button>
-      <button title="Skill 管理" aria-label="Skill 管理" @click="skillPanel=true" :disabled="busy"><BookOpen/>Skill 管理</button>
-      <button title="工作流库" @click="versionPanel='library'" :disabled="busy"><FolderOpen/>工作流库</button>
+      <button title="发起对话" class="chat-entry" @click="go('chat')" :disabled="busy"><MessagesSquare/>发起对话</button>
       <button class="save-version" title="保存版本" @click="versionPanel='save'" :disabled="busy"><Save/>保存版本</button>
       <input hidden type="file" accept=".json" ref="file" @change="importFile" />
       <button title="导入 JSON" @click="file?.click()" :disabled="busy"><Upload/>导入</button>
       <button title="导出 JSON" @click="download"><Download/>导出</button>
       <button class="outline" @click="submit(false)" :disabled="busy"><CircleCheck/>校验</button>
       <button class="primary" @click="submit(true)" :disabled="busy"><Play/>{{busy ? '请稍候' : '运行'}}</button>
-      <button title="退出登录" aria-label="退出登录" @click="$emit('logout')"><LogOut/></button>
     </div>
   </header>
-  <AgentPanel v-if="agentPanel" v-bind="agentPanel" :agents="agents" :models="models" :mode="mode"
-    :servers="servers" :skills="skills" @manage="manage" @updated="agents=$event;result=undefined"
-    @use="nodeAgent=$event" @close="agentPanel=undefined"/>
-  <SkillPanel v-if="skillPanel" :skills="skills" @close="skillPanel=false"
-    @updated="skills=$event;result=undefined"/>
-  <McpPanel v-if="mcpPanel" :servers="servers" @close="mcpPanel=false"
-    @updated="servers=$event;result=undefined"/>
-  <ModelPanel v-if="modelPanel" :models="models" @close="modelPanel=false"
-    @updated="models=$event;result=undefined"/>
   <VersionPanel v-if="versionPanel" :view="versionPanel" :workflow="flow" :base="base" :dirty="dirty"
-    @close="versionPanel=undefined" @loaded="bind($event, true)" @saved="bind($event, false)"
-    @archived="id => { if (base?.id === id) base = undefined }"/>
+    @close="versionPanel=undefined" @loaded="bind($event, true)" @saved="bind($event, false)"/>
   <main>
     <aside class="library">
-      <h2><LayoutGrid/>节点库<button class="new" title="新建工作流" @click="createWorkflow" :disabled="busy"><Plus/>新建</button></h2>
+      <h2><LayoutGrid/>节点库<button class="new" title="新建工作流" @click="createWorkflow()" :disabled="busy"><Plus/>新建</button></h2>
       <input v-model="search" type="search" class="node-search" aria-label="搜索节点" placeholder="搜索节点或功能"/>
       <button class="sample-link" @click="replace(JSON.stringify(approval))" :disabled="busy"><GraphLogo/>工单审核示例</button>
       <p v-if="!matches.length">没有匹配的节点</p>
@@ -363,7 +406,8 @@ async function submit(run: boolean) {
               <span v-else class="kind">{{catalog[data.kind].title}}</span>
             </div>
             <div class="summary">{{ data.kind==='CONDITION' ? '条件 · '+data.value :
-              data.kind==='TEMPLATE' ? data.value : ['AGENT','LLM'].includes(data.kind) ? (data.agentId ? agentLabel(data.agentId) : modelLabel(data.modelId)) : catalog[data.kind].desc }}</div>
+              data.kind==='TEMPLATE' ? data.value : ['AGENT','LLM'].includes(data.kind) ? (data.agentId ? agentLabel(data.agentId) +
+                (findAgent(data.agentId) ? ' / '+modelLabel(findAgent(data.agentId)?.modelId ?? undefined) : '') : modelLabel(data.modelId)) : catalog[data.kind].desc }}</div>
             <template v-if="branching.includes(data.kind)">
               <div class="branches"><span v-for="(label,i) in ports(data.kind,data.value)" :key="i">{{label}}</span></div>
               <Handle id="yes" type="source" :position="Position.Bottom" style="left:25%"/>
@@ -397,7 +441,7 @@ async function submit(run: boolean) {
             <button @click="agentPanel={}" :disabled="busy"><Bot/>管理智能体</button>
           </div>
           <select id="node-agent" v-model="nodeAgent" :disabled="busy">
-            <option value="">独立配置（仅当前节点）</option>
+            <option value="">独立配置（从资源库选择）</option>
             <option v-if="nodeAgent && !selectedAgent" disabled :value="nodeAgent">智能体缺失 · 请重新选择</option>
             <option v-for="a in agents" :key="a.id" :value="a.id" :disabled="!a.enabled">{{agentLabel(a.id)}}</option>
           </select>
@@ -409,6 +453,7 @@ async function submit(run: boolean) {
               </div>
               <small>大模型</small>
               <p>{{modelLabel(selectedAgent.modelId ?? undefined)}}</p>
+              <p v-if="!selectedAgent.modelId && mode==='demo'" class="model-error">仅回显输入，请编辑智能体并选择模型。</p>
               <small>系统提示词</small>
               <p class="agent-prompt">{{selectedAgent.systemPrompt}}</p>
               <small>MCP 工具 · {{selectedAgent.mcpTools.length}}</small>
@@ -493,5 +538,7 @@ async function submit(run: boolean) {
   <footer><span :class="{online:mode}"></span>{{!mode?'后端未连接':usesModel(flow,mode,agents)?'OpenAI 兼容模型':externalAccess(flow,mode,agents)?'含外部调用或子流程':'本地运行'}}
     <i></i>{{nodes.length}} 个节点 · {{edges.length}} 条连线
     <span class="engine">SAA Graph Core &nbsp; / &nbsp; AgentScope 2</span></footer>
-  </template>
+  </div>
+    </div>
+  </div>
 </template>

@@ -1,17 +1,19 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { ArrowLeft, Cpu, Pencil, Plus, Power, Trash2, X, Zap } from '@lucide/vue'
+import { computed, onMounted, ref } from 'vue'
+import { Cpu, Pencil, Plus, Power, Trash2, Zap } from '@lucide/vue'
+import ResourcePanel from './ResourcePanel.vue'
 import * as api from './api'
 
-defineProps<{models:api.ModelProfile[]}>()
+const props=defineProps<{popup?:boolean;models:api.ModelProfile[]}>()
 const emit = defineEmits<{close:[];updated:[models:api.ModelProfile[]]}>()
-const modal = ref<HTMLDialogElement>()
 const edit = ref<api.ModelEdit>()
 const original = ref<api.ModelProfile>()
 const busy = ref(false)
 const testing = ref('')
 const error = ref('')
 const success = ref('')
+const query=ref('')
+const results=computed(()=>props.models.filter(s=>[s.name,s.modelName,s.baseUrl].join(' ').toLowerCase().includes(query.value.toLowerCase())))
 function clear() { error.value = success.value = '' }
 async function perform(action:()=>Promise<void>) {
   if (busy.value) return
@@ -40,6 +42,7 @@ function save() {
   perform(async () => {
     const saved = await api.saveModel(edit.value!,original.value?.id)
     back()
+    query.value=''
     success.value = '已保存「'+saved.name+'」'
     await reload()
   })
@@ -63,20 +66,19 @@ function test(item:api.ModelProfile) {
     success.value = item.name+' 连接成功 · '+result.elapsedMs+' ms'
   })
 }
-onMounted(() => { modal.value?.showModal(); perform(reload) })
+onMounted(() => {  perform(reload) })
 </script>
 
 <template>
-  <dialog ref="modal" @cancel.prevent="!busy && emit('close')" aria-label="模型管理">
-    <div class="head">
-      <button v-if="edit" :disabled="busy" @click="back" aria-label="返回模型列表"><ArrowLeft/></button>
-      <Cpu v-else/>
-      <h2>{{edit?(original?'编辑模型':'新增模型'):'模型管理'}}</h2>
-      <button aria-label="关闭" @click="emit('close')" :disabled="busy"><X/></button>
-    </div>
-    <div class="body">
-      <p class="error" v-if="error" role="alert">{{error}}</p>
-      <p class="ok" v-if="success" role="status">{{success}}</p>
+  <ResourcePanel class="model-collection" title="模型管理" description="管理 OpenAI 兼容模型，在智能体或工作流节点中选择使用。"
+    :icon="Cpu" :popup="popup" :editing="!!edit" :edit-title="original?'编辑模型':'新增模型'" :busy="busy"
+    :message="success" :error="error" v-model:query="query" :count="results.length" :total="models.length"
+    placeholder="搜索模型名称或 ID" empty="还没有模型配置" @cancel="back()" @close="emit('close')">
+    <template #actions>
+      <button class="primary" :disabled="busy" @click="start()"><Plus/>新增模型</button>
+    </template>
+    <template #hint>添加模型并测试连接，然后在智能体中选择它。</template>
+    <template #form>
       <form v-if="edit" @submit.prevent="save" autocomplete="off">
         <fieldset :disabled="busy">
           <div class="pair">
@@ -97,27 +99,18 @@ onMounted(() => { modal.value?.showModal(); perform(reload) })
           <button class="primary" :disabled="busy" type="submit">保存模型</button>
         </div>
       </form>
-      <template v-else>
-        <div class="intro">
-          <div><h3>OpenAI 兼容模型</h3><p>每个智能体节点可独立选择模型。</p></div>
-          <button class="primary" :disabled="busy" @click="start()"><Plus/>新增模型</button>
-        </div>
-        <div class="empty" v-if="!models.length && !busy">
-          <Cpu/><h3>还没有模型配置</h3><p>添加模型后，即可在智能体节点中使用。未指定时沿用系统默认模型。</p>
-        </div>
-        <article v-for="item in models" :key="item.id">
-          <div class="name-row"><b>{{item.name}}</b><span :class="{on:item.enabled}">{{item.enabled?'已启用':'已停用'}}</span></div>
-          <p>{{item.modelName}} · {{item.baseUrl}}</p>
-          <div class="tools-row">
-            <button @click="test(item)" :disabled="busy||!item.enabled"><Zap/>{{testing===item.id?'测试中…':'测试连接'}}</button>
-            <button @click="start(item)" :disabled="busy"><Pencil/>编辑</button>
-            <button @click="toggle(item)" :disabled="busy"><Power/>{{item.enabled?'停用':'启用'}}</button>
-            <button @click="remove(item)" :disabled="busy"><Trash2/>删除</button>
-          </div>
-        </article>
-      </template>
-    </div>
-  </dialog>
+    </template>
+    <article v-for="item in results" :key="item.id">
+      <div class="name-row"><i class="tile-icon"><Cpu/></i><b>{{item.name}}</b><span class="state" :class="{on:item.enabled}">{{item.enabled?'已启用':'已停用'}}</span></div>
+      <p class="model-code">{{item.modelName}}</p><p>{{item.baseUrl}}</p>
+      <div class="tools-row">
+        <button @click="test(item)" :disabled="busy||!item.enabled"><Zap/>{{testing===item.id?'测试中…':'测试连接'}}</button>
+        <button @click="start(item)" :disabled="busy"><Pencil/>编辑</button>
+        <button @click="toggle(item)" :disabled="busy"><Power/>{{item.enabled?'停用':'启用'}}</button>
+        <button @click="remove(item)" :disabled="busy"><Trash2/>删除</button>
+      </div>
+    </article>
+  </ResourcePanel>
 </template>
 
 <style scoped src="./config-dialog.css"></style>

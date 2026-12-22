@@ -38,7 +38,7 @@ test('two agent nodes use separate profiles in runs, saved versions and chat', a
     const prompts:string[] = []
     page.on('dialog',d => { prompts.push(d.message()); return d.accept() })
     await button('模型管理').click()
-    const row = (name:string) => page.locator('dialog article').filter({hasText:name+suffix})
+    const row = (name:string) => page.locator('.tiles article').filter({hasText:name+suffix})
     for (const [name,url] of [['alpha',first.url],['beta',second.url]]) {
       await button('新增模型').click()
       await page.getByLabel('显示名称').fill(name+suffix)
@@ -52,7 +52,7 @@ test('two agent nodes use separate profiles in runs, saved versions and chat', a
     await row('alpha').getByText('编辑').click()
     await expect(page.getByLabel('API Key')).toHaveValue('')
     await button('保存模型').click()
-    await button('关闭').click()
+    await button('返回画布').click()
     const data = {version:1,name:'两节点模型回归 '+suffix,
       nodes:['START','AGENT','AGENT','END'].map((type,i)=>({
         id:'n'+i,type,label:'节点'+i,value:type==='AGENT'?'处理输入':'',x:0,y:i*150,
@@ -99,7 +99,7 @@ test('two agent nodes use separate profiles in runs, saved versions and chat', a
     await expect(page.getByRole('alert')).toContainText('历史版本仍引用')
     await row('alpha').getByText('停用',{exact:true}).click()
     await expect(row('alpha')).toContainText('已停用')
-    await button('关闭').click()
+    await button('返回画布').click()
     await button('校验').click()
     await expect(page.getByRole('status')).toContainText('模型已停用')
   } finally {

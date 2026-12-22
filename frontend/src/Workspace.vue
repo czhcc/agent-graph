@@ -17,6 +17,7 @@ async function authenticate(action:'check'|'login'|'logout') {
     if (action === 'logout') {
       await api.logout()
       user.value = null
+      sessionStorage.removeItem('agent-graph.view')
       sessionStorage.removeItem('agent-graph.chat')
     } else {
       user.value = action === 'check' ? await api.session() : await api.login(username.value,password.value)
@@ -40,7 +41,7 @@ onUnmounted(() => window.removeEventListener('session-expired', expired))
 </script>
 
 <template>
-  <App v-if="user" @logout="authenticate('logout')" />
+  <App v-if="user" :user="user" @logout="authenticate('logout')" />
   <section class="login" v-else>
     <form @submit.prevent="authenticate('login')">
       <div class="brand"><span class="logo"><Workflow/></span>Agent Graph</div>
