@@ -7,7 +7,7 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.*;
 import com.czhcc.agentgraph.app.WorkflowCatalog.Problem;
 
-@RestControllerAdvice(assignableTypes = {WorkflowController.class, ChatController.class, ModelController.class, McpController.class, SkillController.class, AgentController.class})
+@RestControllerAdvice(assignableTypes = {WorkflowController.class, ChatController.class, ModelController.class, McpController.class, SkillController.class, AgentController.class, EnvironmentController.class})
 class RequestErrors {
     @ExceptionHandler(org.springframework.dao.DataIntegrityViolationException.class)
     @ResponseStatus(HttpStatus.CONFLICT)

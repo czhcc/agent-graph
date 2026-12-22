@@ -156,7 +156,7 @@ class ChatStore {
                             AgentNode.Bindings bindings, GraphEngine.Resume resume) {
         var message = new Message(turn);
         var context = new RunContext(turn.question, turn.id.toString(), chat.ownerName, chat.workflowId,
-                chat.id, turn.turnNumber);
+                chat.id, turn.turnNumber, conversation(chat));
         return new Job(new Summary(chat), message, (engine, observer) -> engine.run(workflow,
                 context, history, bindings, observer, resume), resume);
     }
@@ -212,7 +212,31 @@ class ChatStore {
         return new Detail(new Message(turn), status.equals("FAILED") ? steps(turn) : trace);
     }
 
+    private Map<String,String> conversation(Chat chat) {
+        return chat.variableState==null ? new HashMap<>() : mapper.readValue(chat.variableState,
+                new tools.jackson.core.type.TypeReference<HashMap<String,String>>(){});
+    }
+
+    // Commit together with the successful turn. Waiting turns restore from step changes instead.
+    private void commitVariables(ChatTurn turn, List<GraphEngine.Step> trace) {
+        var updates=new LinkedHashMap<String,String>();
+        for (var step:trace) {
+            if (step.changes()==null || !step.status().equals("SUCCEEDED")) continue;
+            String prefix=step.id().substring(0,step.id().lastIndexOf('/')+1);
+            for (var change:step.changes()) {
+                if (change.key().startsWith("conversation.") && !change.operation().equals("INIT"))
+                    updates.put(prefix+change.key(),change.after());
+            }
+        }
+        if (updates.isEmpty()) return;
+        var chat=em.find(Chat.class,turn.chatId);
+        var values=conversation(chat);
+        values.putAll(updates);
+        chat.variableState=mapper.writeValueAsString(values);
+    }
+
     private void finish(ChatTurn turn, List<GraphEngine.Step> trace, String answer, String status) {
+        if (status.equals("SUCCEEDED")) commitVariables(turn,trace);
         if (status.equals("FAILED")) {
             trace = trace.stream().map(last -> !last.status().equals("RUNNING") ? last :
                     new GraphEngine.Step(last.id(),last.label(),last.type(),last.input(),"","",

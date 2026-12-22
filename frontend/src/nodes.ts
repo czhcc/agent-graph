@@ -20,7 +20,7 @@ export const catalog = {
   ITERATE: node('迭代',ListRestart,'逐项处理列表','{{item}}',{limit:'50'}),
   PARALLEL: node('并行',Split,'同时运行两条路径'),
   JOIN: node('汇聚',Merge,'等待并合并两路输出'),
-  ASSIGN: node('变量赋值',Variable,'为输入设置变量名','result'),
+  ASSIGN: node('变量赋值',Variable,'更新工作流或会话变量','result'),
   AGGREGATE: node('变量聚合',Combine,'合并不同来源的值','{{input}}',{mode:'join'}),
   TEMPLATE: node('文本模板',FileText,'组合输入与固定文本','{{input}}'),
   LIST: node('列表处理',ListFilter,'去重、排序、计数等','',{mode:'unique'}),

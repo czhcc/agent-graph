@@ -191,9 +191,59 @@
 
 ## 结构与语义
 
-工作流包含 `version`（整数 1）、`name`、`nodes` 和 `edges`。完整示例见 [example.json](../frontend/src/example.json)。
+工作流包含 `version`（整数 1）、`name`、`nodes`、`edges` 和可选的 `variables`。完整示例见 [example.json](../frontend/src/example.json) 和 [variables.json](../frontend/src/variables.json)。
 
 节点字段有 `id`、`type`、`label`、`value`、`x` 和 `y`。ID 使用字母开头的 1 至 48 位字母、数字、下划线或短横线。坐标仅用于画布。连线使用 `source` 和 `target` 引用 ID。多出口节点的连线必须指定 `branch`，其他连线省略该字段。
+
+### 自定义变量与运行上下文
+
+工作流版本和导出 JSON 中的 `variables` 只包含定义。普通值在接口中以字符串承载，服务端按声明类型校验。变量名和环境变量名以英文字母开头，可含数字、短横线和下划线，最长 48 字符，保留 `input`、`output`、`branch`。工作流和会话变量合计最多 64 个，同一作用域内名称唯一。描述最长 240 字符，单值最长 16000 字符。
+
+```json
+{
+  "variables": [
+    {"scope":"vars","name":"topic","type":"String","defaultValue":"今天","description":"查询日期"},
+    {"scope":"conversation","name":"visits","type":"Number","defaultValue":"0","description":"累计次数"}
+  ]
+}
+```
+
+`ASSIGN` 节点支持两种配置。旧版将输入绑定到 `vars.<value>`，沿用原先的上游依赖校验。新版把 `value` 留空，用 `assignments` 向已声明的变量写入。每个操作的 `value` 是最长 4000 字符的模板，支持常量、上游输出、系统和自定义变量。每个节点最多 16 个操作，依次计算，全部成功后才对后续节点可见。节点输出仍为映射后的输入。
+
+```json
+{
+  "id":"update","type":"ASSIGN","label":"更新查询","x":160,"y":160,"value":"",
+  "assignments":[
+    {"target":"conversation.visits","operation":"ADD","value":"1"},
+    {"target":"vars.topic","operation":"APPEND","value":" · 第 {{conversation.visits}} 次"}
+  ]
+}
+```
+
+| 操作 | 类型 | 行为 |
+| --- | --- | --- |
+| `SET` | 全部 | 字符串原样保存，数字按十进制处理，布尔值用 `true` 或 `false`，对象和数组使用合法 JSON |
+| `ADD` | Number | 十进制相加，负数可用于扣减 |
+| `APPEND` | String、Array | 字符串拼接，数组每次追加一个元素。数组元素优先按 JSON 解析，其他文本按字符串追加 |
+| `CLEAR` | 全部 | `value` 填空字符串，结果为 null，直接引用渲染为空文本，后续累加或追加从零值开始 |
+| `RESET` | 全部 | `value` 填空字符串，重新应用声明的默认值 |
+
+**执行和恢复**
+
+- 每轮从版本定义初始化 `vars`，用当前会话已提交的值覆盖 `conversation` 默认值。试运行不读取或修改正式会话。每个子流程调用和迭代位置有独立作用域，子流程的会话键按调用节点路径和序号区分。输入由调用节点映射，输出由子流程结束节点映射。
+- 并行两侧可读取同一变量。若某侧写入，另一侧不能读取或写入该变量。校验器在运行前拒绝冲突。需要共享结果时先分别输出，再在汇聚后执行赋值。
+- `steps[].changes` 的每项包含 `key`、`type`、`operation`、`before` 和 `after`。开始节点的 `INIT` 记录初始值及本图使用的环境变量，赋值节点记录每次变更。SSE 和历史详情共用这份轨迹。旧记录允许缺少该字段。
+- 等待输入和审核时，恢复逻辑读取已完成步骤的变更，不重复执行赋值。成功时在同一事务内保存轮次和 `ag_chat.variable_state`。失败时可查看该轮中间值，已提交的会话状态保持原样。参考 V9 迁移脚本 [H2](../backend/bootstart/src/main/resources/db/migration/h2/V9__variables.sql) 和 [PostgreSQL](../backend/bootstart/src/main/resources/db/migration/postgresql/V9__variables.sql)。
+
+**环境变量接口**
+
+| 请求 | 输入或用途 |
+| --- | --- |
+| `GET /api/environment` | 获取定义和当前版本，敏感值返回 null |
+| `POST /api/environment` | `name`、`type`、`description`、`sensitive`、`value`。新增省略 `expectedVersion`，更新传入当前版本，敏感值传 null 表示保留 |
+| `POST /api/environment/{name}/delete` | 传入 `expectedVersion` 删除，影响所有引用此名称的工作流 |
+
+普通环境变量按 `{{env.region}}` 引用。环境变量最多 128 个，创建后名称、类型和敏感标记固定。敏感变量仅支持 String，使用现有主密钥加密。HTTP 节点的 `config.bearer` 填写敏感变量名称，例如 `"bearer":"ticketToken"`。校验通过后，运行时在允许的目标上设置 Bearer 认证头，禁止把敏感值作为通用模板变量。敏感凭证在实际发请求时读取。普通环境变量、会话变量及业务输出会存入轨迹，请勿在这些字段中保存凭证。
 
 ### 节点输入和输出
 
@@ -212,10 +262,13 @@
 | `{{review.input}}`、`{{review.output}}` | 上游节点实际输入、输出 |
 | `{{route.branch}}` | 条件、分类、审核选中的 yes 或 no |
 | `{{lookup.output.items.0.name}}` | 按对象字段和从 0 开始的数组下标读取 JSON |
-| `{{vars.ticket}}` | 变量赋值节点定义的本次调用局部变量 |
+| `{{vars.ticket}}` | 本轮工作流变量或旧版临时变量 |
+| `{{conversation.city}}` | 当前会话的城市 |
+| `{{env.region}}` | 跨流程共享的普通环境变量 |
+| `{{vars.products.0.price}}` | 读取数组第一项的 price 字段 |
 | `{{accepted.output?}}` | 允许上游分支未执行或 JSON 字段缺失，此时使用空字符串 |
 
-点击「变量」可选择系统变量、当前输入和上游节点字段。六个系统变量按名称精确匹配，均为只读文本。对话使用服务端的会话和轮次数据。等待节点恢复后保留原问题、运行 ID 和轮次。子流程继承本轮上下文，只有 `sys.workflow_id` 切换为子流程 ID。子流程的开始节点仍接收调用方映射后的输入。保存和导出工作流时只记录变量表达式。
+点击「变量」可选择系统变量、工作流变量、会话变量、非敏感环境变量、当前输入和上游节点字段。六个系统变量按名称精确匹配，均为只读文本。对话使用服务端的会话和轮次数据。等待节点恢复后保留原问题、运行 ID 和轮次。子流程继承本轮上下文，只有 `sys.workflow_id` 切换为子流程 ID。子流程的开始节点仍接收调用方映射后的输入。保存和导出工作流时保留变量定义和引用，不附带会话数据和环境变量值。
 
 选择「本轮原始问题」可生成 `"config":{"input":"{{sys.query}}"}`，适合将意图分类之前的问题传给下游模型。引用已有智能体时请在节点输入中传值，独立智能体档案中的提示词仍为静态文本。只有显式引用的系统变量才会插入对应字段，请留意发给外部模型、HTTP 或 MCP 服务的数据。
 
@@ -246,7 +299,7 @@
 | LOOP | 循环模板 | 默认 3 轮，limit 控制上限，结果包含 until 时提前停止。输出最后一轮结果 |
 | ITERATE | 逐项模板 | 输入为 JSON 数组或非空行，输出按顺序排列的结果字符串数组，项数超出 limit 时失败 |
 | PARALLEL / JOIN | 汇聚可填模板 | 端口 yes、no 对应 A、B，两路并行运行。JOIN 等待两路完成，默认按 A、B 顺序用 separator 拼接 |
-| ASSIGN | 唯一变量名 | 将当前输入绑定到变量并原样传递。命名遵循节点 ID 规则，保留 input、output、branch |
+| ASSIGN | 临时变量名或 `assignments` 操作列表 | 按序更新工作流或会话变量，原样传递节点输入 |
 | AGGREGATE | 每行一个模板 | 忽略空项，mode 为 first 时取首个非空值，join 时按 separator 拼接 |
 | TEMPLATE | 文本模板 | 渲染后输出字符串 |
 | LIST | 空 | 读取数组或多行文本，mode 支持 unique、sort、reverse、count、join、first、last。列表项按文本处理 |

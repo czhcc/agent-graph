@@ -10,7 +10,7 @@ final class WorkflowValidator {
 
     record Fork(List<Node> left, List<Node> right, String join) {}
     record Plan(String start, String end, Map<String, Map<String, String>> routes, Map<String,Fork> forks,
-                Set<String> arms) {}
+                Set<String> arms,Map<String,Variable> definitions,Set<String> environment) {}
 
     static boolean split(Type type) {
         return switch (type) {
@@ -29,6 +29,9 @@ final class WorkflowValidator {
         var nodes = new LinkedHashMap<String, Node>();
         var routes = new HashMap<String, Map<String, String>>();
         var names = new HashMap<String,String>();
+        var definitions=VariableTypes.definitions(flow.variables());
+        var environment=new TreeSet<String>();
+        var reads=new HashMap<String,Set<String>>();
         String start = null;
         String end = null;
         for (Node n : flow.nodes()) {
@@ -53,8 +56,13 @@ final class WorkflowValidator {
             require(Math.abs(n.x()) <= 100000 && Math.abs(n.y()) <= 100000, "节点坐标无效");
             routes.put(n.id(), new LinkedHashMap<>());
             NodeActions.validate(n);
-            if (n.type()==Type.ASSIGN) {
+            require(n.assignments().isEmpty() || n.type()==Type.ASSIGN,"只有变量赋值节点可以设置赋值操作");
+            if (!n.assignments().isEmpty()) {
+                require(n.text().isEmpty() && n.assignments().size()<=16,"每节点最多 16 个赋值操作，不能混用旧版变量名");
+                for (var rule:n.assignments()) VariableTypes.checkAssignment(rule,definitions);
+            } else if (n.type()==Type.ASSIGN) {
                 require(ID.matcher(n.text()).matches() && !Set.of("input","output","branch").contains(n.text())
+                        && !definitions.containsKey("vars."+n.text())
                         && names.putIfAbsent(n.text(),n.id())==null, "变量名无效、保留或重复：" + n.label());
             }
             switch (n.type()) {
@@ -134,13 +142,30 @@ final class WorkflowValidator {
                 else all.retainAll(guaranteed.get(parent));
                 any.addAll(upstream.get(parent));
             }
-            Variables.check(n,any,all,names);
+            var refs=new HashSet<String>();
+            Variables.check(n,any,all,names,definitions,environment,refs);
+            reads.put(id,refs);
             any.add(id);
             all.add(id);
             upstream.put(id,any);
             guaranteed.put(id,all);
         }
-        return new Plan(start, end, routes, forks, arms);
+        for (Fork fork:forks.values()) {
+            checkIsolation(fork.left(),fork.right(),reads);
+            checkIsolation(fork.right(),fork.left(),reads);
+        }
+        return new Plan(start, end, routes, forks, arms,definitions,environment);
+    }
+
+    private static void checkIsolation(List<Node> writers,List<Node> others,Map<String,Set<String>> reads) {
+        var accessed=new HashSet<String>();
+        for (var node:others) {
+            accessed.addAll(reads.get(node.id()));
+            for (var rule:node.assignments()) accessed.add(rule.target());
+        }
+        for (var node:writers) for (var rule:node.assignments()) {
+            require(!accessed.contains(rule.target()),"并行分支不能同时读写或修改 "+rule.target()+"，请在汇聚后赋值");
+        }
     }
 
     static void checkAccess(List<UUID> skillIds, List<ToolRef> tools, String label) {

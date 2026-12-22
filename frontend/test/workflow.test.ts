@@ -122,3 +122,18 @@ test('all node kinds and references survive export, upstream choices exclude par
   assert.ok(externalAccess(flow,'demo'))
   assert.throws(()=>readFlow(JSON.stringify({...flow,nodes:[{...flow.nodes[1],config:{apiKey:'private'}}]})),/配置/)
 })
+
+test('scoped variables and assignments round trip without runtime values or environment credentials',()=>{
+  const raw=JSON.parse(readFileSync(new URL('../src/variables.json',import.meta.url),'utf8'))
+  const before=structuredClone(raw)
+  raw.variables[0].currentValue='sensitive'
+  raw.nodes[2].assignments[0].secret='sensitive'
+  raw.environment={key:'sensitive'}
+  const data=readFlow(JSON.stringify(raw))
+  assert.deepEqual(writeFlow(data.name,data.nodes,data.edges,data.variables),before)
+  raw.variables.push(raw.variables[0])
+  assert.throws(()=>readFlow(JSON.stringify(raw)),/重复/)
+  raw.variables.pop()
+  raw.nodes[2].assignments[0].operation='INVALID'
+  assert.throws(()=>readFlow(JSON.stringify(raw)),/赋值/)
+})

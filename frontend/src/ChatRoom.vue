@@ -5,6 +5,7 @@ import { ArrowUp, Bot, ChevronLeft, ChevronRight, CircleCheck, CircleX, Clock3, 
 import * as api from './api'
 import MarkdownText from './MarkdownText.vue'
 import CallTimeline from './CallTimeline.vue'
+import VariableTrace from './VariableTrace.vue'
 import { catalog } from './nodes'
 import { externalAccess, type Workflow } from './workflow'
 
@@ -68,6 +69,7 @@ function switchKind(next:api.Chat['kind']) {
 }
 const sidebar = ref(window.innerWidth > 900)
 const inspector = ref(window.innerWidth > 1020)
+const variableTab=ref(false)
 const running = computed(() => messages.value.at(-1)?.status === 'RUNNING')
 const date = (s:string) => new Date(s).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
 const gate=ref<api.Trace['steps'][number]>()
@@ -128,6 +130,7 @@ function mobileClose() {
   if (window.innerWidth <= 1020) inspector.value = false
 }
 function fresh() {
+  variableTab.value=false
   stop()
   sessionStorage.removeItem(key)
   chat.value = undefined
@@ -424,6 +427,15 @@ onMounted(() => task(async () => {
         <p>{{direct?'智能体':'V'+version}} · {{trace.message.mode}} · 历史上下文 {{trace.message.contextSize}} 轮</p>
         <p class="mono">Run ID · {{trace.message.id}}</p>
         <p class="failed" v-if="trace.message.status==='FAILED'">{{trace.message.answer}}</p>
+        <div v-if="!direct" class="trace-tabs">
+          <button :aria-pressed="!variableTab" @click="variableTab=false">节点轨迹</button>
+          <button :aria-pressed="variableTab" @click="variableTab=true">变量</button>
+        </div>
+        <template v-if="!direct&&variableTab">
+          <p v-if="trace.message.status==='FAILED'">本轮已失败，以下变更未提交到会话。</p>
+          <VariableTrace :steps="trace.steps"/>
+        </template>
+        <template v-else>
         <details v-for="step in trace.steps" :key="trace.message.id+step.id" :class="step.type" :open="direct || step.status==='FAILED' || !!step.events?.length">
           <summary>
             <CircleCheck v-if="step.status==='SUCCEEDED'"/><CircleX v-else-if="step.status==='FAILED'" class="failed"/><LoaderCircle v-else/>
@@ -446,6 +458,7 @@ onMounted(() => task(async () => {
           </div>
         </details>
         <p v-if="!direct&&trace.steps.length">点击节点查看输入、输出与分支。</p>
+        </template>
       </div>
       <div class="empty" v-else><ListTree/><p v-if="direct">发送后可查看本轮的模型、工具调用、Skill 加载、输入输出和耗时。</p><p v-else>发送消息后，这里会按执行顺序显示节点状态、输入输出和耗时。</p></div>
     </aside>
@@ -538,6 +551,9 @@ textarea { width:100%; border:none; outline:none; resize:vertical; max-height:22
 .debug .top { position:sticky; top:0; z-index:1; background:white; gap:10px; padding-left:20px }
 .debug .top>svg,.empty svg { color:var(--teal); width:19px }
 .log { padding:22px 18px }
+.trace-tabs { display:flex; padding:3px; border-radius:9px; background:#eff3f7 }
+.trace-tabs button { flex:1; padding:6px; font-size:13px }
+.trace-tabs [aria-pressed=true] { color:var(--teal); background:white; box-shadow:0 1px 3px #182c4218 }
 .log small svg { width:13px; height:13px }
 .log p { margin:7px 0; overflow-wrap:anywhere }
 .mono { font:11px/1.7 monospace; margin-bottom:20px!important }

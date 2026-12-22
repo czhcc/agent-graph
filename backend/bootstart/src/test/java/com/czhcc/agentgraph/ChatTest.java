@@ -22,6 +22,7 @@ class ChatTest {
     private final HttpClient client = TestLogin.client();
     private final JsonMapper json = JsonMapper.builder().build();
     private String csrf;
+    @org.springframework.beans.factory.annotation.Autowired javax.sql.DataSource database;
     @Value("${local.server.port}") int port;
 
     @AfterEach
@@ -114,6 +115,80 @@ class ChatTest {
         assertEquals(1, restored.get("chat").get("revision").asInt());
         assertEquals(1, api(path + "?before=2", null, 200).get("messages").size());
         assertEquals(success, finished(path, first));
+    }
+
+    @Test
+    void conversationUpdatesCommitOnceOnSuccessAndStayIsolatedAcrossRuns() throws Exception {
+        csrf=TestLogin.login(client,port);
+        var flow=json.readTree("""
+                {"version":1,"name":"隔离","variables":[
+                 {"scope":"conversation","name":"total","type":"Number","defaultValue":"0"},
+                 {"scope":"vars","name":"once","type":"Number","defaultValue":"0"}],
+                 "nodes":[{"x":0,"y":0,"id":"s","type":"START","label":"开始"},
+                 {"x":0,"y":0,"id":"count","type":"ASSIGN","label":"更新","assignments":[
+                   {"target":"conversation.total","operation":"ADD","value":"1"},
+                   {"target":"vars.once","operation":"ADD","value":"1"}]},
+                 {"x":0,"y":0,"id":"ask","type":"INPUT","label":"审核","value":"已处理 {{conversation.total}}"},
+                 {"x":0,"y":0,"id":"check","type":"ASSIGN","label":"复核","assignments":[
+                   {"target":"vars.once","operation":"ADD","value":"{{input}}"}]},
+                 {"x":0,"y":0,"id":"e","type":"END","label":"结束","config":{"input":"{{conversation.total}}/{{vars.once}}"}}],
+                 "edges":[{"source":"s","target":"count"},{"source":"count","target":"ask"},
+                   {"source":"ask","target":"check"},{"source":"check","target":"e"}]}
+                """);
+        var saved=api("workflows",Map.of("workflow",flow),201);
+        assertEquals("total",saved.at("/workflow/variables/0/name").asString());
+        var request=Map.of("workflowId",saved.get("id").asString(),"revision",1,"input","一");
+        var first=api("chats",request,202);
+        var path="chats/"+first.at("/chat/id").asString();
+        for (int i=1;i<=3;i++) {
+            var turn=i==1 ? first : api(path+"/turns",Map.of("expectedTurn",i-1,"input","继续"),202);
+            var waiting=finished(path,turn);
+            assertEquals("已处理 "+(i==1?1:2),waiting.at("/message/answer").asString());
+            var reply=Map.of("nodeId","ask","reply",i==2?"无效":"2");
+            api(path+"/turns/"+turn.at("/message/id").asString()+"/resume",reply,202);
+            var end=finished(path,turn);
+            if (i==2) assertEquals("FAILED",end.at("/message/status").asString());
+            else assertEquals((i==1?"1":"2")+"/3",end.at("/message/answer").asString());
+        }
+        assertEquals("1",finished(path,first).at("/steps/1/changes/0/after").asString());
+        var other=api("chats",request,202);
+        assertEquals("已处理 1",finished("chats/"+other.at("/chat/id").asString(),other).at("/message/answer").asString());
+        assertEquals("已处理 1",api("runs",Map.of("workflow",flow,"input","试运行"),200).get("output").asString());
+    }
+
+    @Test
+    void globalVariablesAreVersionedAndSecretsCannotBeRendered() throws Exception {
+        csrf=TestLogin.login(client,port);
+        var secret=Map.of("name","ticketToken","type","String","sensitive",true,"value","dummy-credential");
+        var token=api("environment",secret,200);
+        assertTrue(token.get("value").isNull());
+        try (var c=database.getConnection(); var q=c.prepareStatement("select stored_value from ag_environment where name=?")) {
+            q.setString(1,"ticketToken");
+            try (var rows=q.executeQuery()) {
+                assertTrue(rows.next());
+                assertFalse(rows.getString(1).contains("dummy-credential"));
+            }
+        }
+        assertFalse(api("environment",null,200).toString().contains("dummy-credential"));
+        var flow="""
+                {"version":1,"name":"环境变量","nodes":[
+                {"x":0,"y":0,"id":"s","type":"START","label":"开始"},{"x":0,"y":0,"id":"e","type":"END","label":"结束",
+                "config":{"input":"{{env.ticketToken}}"}}],"edges":[{"source":"s","target":"e"}]}
+                """;
+        api("workflows/validate",json.readTree(flow),400);
+        api("environment",Map.of("name","ticketToken","type","String","sensitive",false,"value","x","expectedVersion",0),400);
+        api("environment/ticketToken/delete",Map.of("expectedVersion",0),200);
+        var env=Map.of("name","regionCode","type","String","value","广州","sensitive",false);
+        api("environment",env,200);
+        var draft=json.readTree(flow.replace("ticketToken","regionCode"));
+        var run=Map.of("workflow",draft,"input","试运行");
+        assertEquals("广州",api("runs",run,200).get("output").asString());
+        var change=Map.of("name","regionCode","type","String","value","深圳","sensitive",false,"expectedVersion",0);
+        api("environment",change,200);
+        api("environment",change,409);
+        assertEquals("深圳",api("runs",run,200).get("output").asString());
+        api("environment/regionCode/delete",Map.of("expectedVersion",1),200);
+        api("workflows/validate",draft,400);
     }
 
     @Test

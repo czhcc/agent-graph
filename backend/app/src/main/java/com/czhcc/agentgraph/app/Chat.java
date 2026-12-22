@@ -16,6 +16,7 @@ class Chat {
     @Column(length = 80) String agentName;
     @Column(length = 160) String title;
     int turnCount;
+    @Column(columnDefinition = "text") String variableState;
     Instant updatedAt;
 
     protected Chat() {}

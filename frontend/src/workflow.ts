@@ -5,7 +5,35 @@ export const kinds = ['START','END','AGENT','LLM','CLASSIFY','EXTRACT','KNOWLEDG
   'MCP','HTTP','CODE','INPUT','OUTPUT','APPROVAL','SUBFLOW'] as const
 export const modelNodes = ['AGENT','LLM','CLASSIFY','EXTRACT']
 export const branching = ['CONDITION','CLASSIFY','APPROVAL','PARALLEL']
-const options = ['input','operator','limit','until','separator','mode','url','method','workflowId','revision']
+const options = ['input','operator','limit','until','separator','mode','url','method','workflowId','revision','bearer']
+export const variableTypes=['String','Number','Boolean','Object','Array'] as const
+export type VariableType=typeof variableTypes[number]
+export type Definition={name:string;scope:'vars'|'conversation';description:string;type:VariableType;defaultValue:string}
+export const operations={SET:'设置值',ADD:'数值累加',APPEND:'追加',CLEAR:'清空',RESET:'恢复默认值'}
+export type Assignment={target:string;operation:keyof typeof operations;value:string}
+export type Change={key:string;type:VariableType;operation:'INIT'|keyof typeof operations;before:string|null;after:string|null}
+
+function readDefinitions(items:Definition[]=[]):Definition[] {
+  if(!Array.isArray(items)||items.length>64) throw new Error('变量定义无效或超过 64 个')
+  const keys=new Set<string>()
+  return items.map(({scope,name,type,defaultValue,description})=>{
+    const key=scope+'.'+name
+    if (!['vars','conversation'].includes(scope)||typeof name!=='string'||!/^[a-zA-Z][a-zA-Z0-9_-]{0,47}$/.test(name)
+      ||keys.has(key)||!variableTypes.includes(type)||typeof defaultValue!=='string'||defaultValue.length>16000
+      ||(description!=null&&typeof description!=='string')) throw new Error('变量定义无效或重复')
+    keys.add(key)
+    return {scope,name,type,defaultValue,description:description??''}
+  })
+}
+function readAssignments(items:Assignment[]=[],type:Kind) {
+  if (!Array.isArray(items)||items.length>16||(items.length&&type!=='ASSIGN')) throw new Error('赋值配置无效')
+  if(!items.length) return {}
+  return {assignments:items.map(({target,operation,value})=>{
+    if(typeof target!=='string'||!Object.hasOwn(operations,operation)||typeof value!=='string'||value.length>4000)
+      throw new Error('赋值操作无效')
+    return {target,operation,value}
+  })}
+}
 export type Options = Record<string,string>
 function settings(data?:Options) {
   if (data==null) return {}
@@ -20,13 +48,14 @@ export type CallEvent = {
   arguments?:string|null; result?:string|null; inputTokens?:number|null; outputTokens?:number|null
 }
 export type ToolCall = {server:string; tool:string; status:string; elapsedMs:number}
-export type Data = { kind: Kind; config?: Options; label: string; value: string; agentId?:string; modelId?: string; mcpTools?:ToolRef[]; skillIds?:string[] }
+export type Data = { kind: Kind; assignments?:Assignment[]; config?: Options; label: string; value: string; agentId?:string; modelId?: string; mcpTools?:ToolRef[]; skillIds?:string[] }
 export type Card = Node<Data, 'card'>
 export type Link = { source: string; target: string; branch?: string | null }
 export type Workflow = {
   version: 1
   name: string
-  nodes: { id: string; type: Kind; config?: Options; label: string; value: string; agentId?: string|null; modelId?: string | null; mcpTools?:ToolRef[]; skillIds?:string[]; x: number; y: number }[]
+  variables?:Definition[]
+  nodes: { id: string; type: Kind; assignments?:Assignment[]; config?: Options; label: string; value: string; agentId?: string|null; modelId?: string | null; mcpTools?:ToolRef[]; skillIds?:string[]; x: number; y: number }[]
   edges: Link[]
 }
 export type Result = {
@@ -34,7 +63,7 @@ export type Result = {
   elapsedMs: number
   mode: string
   output: string
-  steps: { id: string; label: string; type: Kind; input:string; agent?:string|null; model?:string|null; events?:CallEvent[]|null; toolCalls?:ToolCall[]|null; skillLoads?:{name:string;version:number;path:string;status:string}[]|null; status:"RUNNING"|"SUCCEEDED"|"FAILED"|"WAITING"; output: string; branch: string; elapsedMs: number }[]
+  steps: { changes?:Change[]|null; id: string; label: string; type: Kind; input:string; agent?:string|null; model?:string|null; events?:CallEvent[]|null; toolCalls?:ToolCall[]|null; skillLoads?:{name:string;version:number;path:string;status:string}[]|null; status:"RUNNING"|"SUCCEEDED"|"FAILED"|"WAITING"; output: string; branch: string; elapsedMs: number }[]
 }
 
 export function connection({ source, target, branch }: Link): Edge {
@@ -78,7 +107,7 @@ export function readFlow(raw: string) {
     throw new Error('需要 Agent Graph v1 格式的 JSON 文件')
   }
   const ids = new Set<string>()
-  const nodes = data.nodes.map(({ id, type, label, value, x, y, agentId, modelId, mcpTools, skillIds, config }): Card => {
+  const nodes = data.nodes.map(({ id, type, label, value, x, y, agentId, modelId, mcpTools, skillIds, config, assignments }): Card => {
     if (typeof id !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_-]{0,47}$/.test(id) || ids.has(id)
       || !kinds.includes(type) || typeof label !== 'string' || (typeof value !== 'string' && !((type==='START' || type==='END' || agentId!=null) && value == null))
       || !Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x)>100000 || Math.abs(y)>100000) {
@@ -93,7 +122,7 @@ export function readFlow(raw: string) {
       throw new Error('智能体引用无效，不能同时指定节点独立配置')
     }
     ids.add(id)
-    return { id, type: 'card', position: { x, y }, data: { kind: type, label, ...settings(config), value: value ?? '', agentId:agentId?.toLowerCase(), modelId: modelId?.toLowerCase(), mcpTools:readTools(type,mcpTools), skillIds:readSkills(type,skillIds) } }
+    return { id, type: 'card', position: { x, y }, data: { kind: type, label, ...settings(config), ...readAssignments(assignments,type), value: value ?? '', agentId:agentId?.toLowerCase(), modelId: modelId?.toLowerCase(), mcpTools:readTools(type,mcpTools), skillIds:readSkills(type,skillIds) } }
   })
   const edges = data.edges.map(edge => {
     if (!ids.has(edge.source) || !ids.has(edge.target) || ![undefined, null, '', 'yes', 'no'].includes(edge.branch)) {
@@ -101,14 +130,15 @@ export function readFlow(raw: string) {
     }
     return connection(edge)
   })
-  return { name: data.name, nodes, edges }
+  return { name: data.name, nodes, edges, variables:readDefinitions(data.variables) }
 }
 
-export function writeFlow(name: string, nodes: Card[], edges: Edge[]): Workflow {
+export function writeFlow(name: string, nodes: Card[], edges: Edge[],variables:Definition[]=[]): Workflow {
   return {
-    version: 1, name,
+    version: 1, name, ...(variables.length?{variables:readDefinitions(variables)}:{}),
     nodes: nodes.map(({ id, data, position }) => ({
       id, type: data.kind, label: data.label, value:data.agentId ? '' : data.value, x: position.x, y: position.y, ...settings(data.config),
+      ...readAssignments(data.assignments,data.kind),
       ...(data.agentId ? {agentId:data.agentId} : {
         ...(data.skillIds?.length ? {skillIds:[...data.skillIds]} : {}),
         ...(data.mcpTools?.length ? {mcpTools:data.mcpTools.map(({serverId,name})=>({serverId,name}))} : {}),

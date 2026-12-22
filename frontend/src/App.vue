@@ -1,5 +1,9 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, provide, ref, watch } from 'vue'
+import { Variable } from '@lucide/vue'
+import { variableKey } from './variableContext'
+import type { Assignment } from './workflow'
+import VariableTrace from './VariableTrace.vue'
 import { Background, Handle, Position, VueFlow, setupVueFlow, type Connection, type Edge } from '@xyflow/vue'
 import { PanelLeftClose, PanelLeftOpen, ArrowLeft, BookOpen, Plug, Cpu, LogOut, MessagesSquare, Bot, Check, FolderOpen, Save, History, CircleCheck, Download, GripVertical,
   LayoutGrid, ListChecks, Maximize, Minus, Pencil, Play, Plus, RotateCcw, SlidersHorizontal,
@@ -20,8 +24,10 @@ import WorkflowLibrary from './WorkflowLibrary.vue'
 import VersionPanel from './VersionPanel.vue'
 import sample from './example.json'
 import approval from './approval.json'
+import variableSample from './variables.json'
 
 const ChatRoom = defineAsyncComponent(() => import('./ChatRoom.vue'))
+const VariableManager=defineAsyncComponent(()=>import('./VariableManager.vue'))
 defineEmits<{ logout: [] }>()
 defineProps<{user:string}>()
 const menus = [
@@ -94,6 +100,10 @@ function restore() {
   catch { notice('本地草稿无法读取，已载入示例', true); return readFlow(example) }
 }
 const draft = restore()
+const definitions=ref(draft.variables)
+const environment=ref<api.EnvironmentEntry[]>([])
+const managingVariables=ref(false)
+provide(variableKey,{definitions,environment,manage:()=>managingVariables.value=true})
 const name = ref(draft.name)
 const nodes = ref<Card[]>(draft.nodes)
 const edges = ref<Edge[]>(draft.edges)
@@ -128,7 +138,7 @@ function skillLabel(id:string) {
   return skill ? skill.name+(skill.enabled?'':' · 已停用') : 'Skill 缺失'
 }
 const nodeModel = editable('modelId')
-function setAccess(change:{config?:Options;mcpTools?:ToolRef[];skillIds?:string[]}) {
+function setAccess(change:{config?:Options;mcpTools?:ToolRef[];skillIds?:string[];assignments?:Assignment[];value?:string}) {
   nodes.value = nodes.value.map(n => n.id === focusId.value ? {...n,data:{...n.data,...change}} : n)
 }
 const nodeLabel = editable('label')
@@ -142,7 +152,7 @@ const file = ref<HTMLInputElement>()
 const canvas = ref<HTMLElement>()
 const { fitView, zoomIn, zoomOut, screenToFlowPosition } = setupVueFlow<Card, Edge>()
 const fitOptions = { padding: 0.14, maxZoom: 1.15 }
-const flow = computed(() => writeFlow(name.value, nodes.value, edges.value))
+const flow = computed(() => writeFlow(name.value, nodes.value, edges.value,definitions.value))
 const sources=computed(()=>upstream(flow.value,focusId.value))
 const mapping=computed({
   get:()=>active.value?.data.config?.input ?? '',
@@ -164,7 +174,7 @@ async function continueRun(answer:string) {
 const json = computed(() => JSON.stringify(flow.value))
 const executed = computed(() => result.value?.steps.filter(step=>step.status==='SUCCEEDED').map(step => step.id) ?? [])
 const saved = ref(true)
-const editKey = computed(() => JSON.stringify([flow.value.nodes.map(n => [n.id,n.label,n.value,n.type,n.agentId,n.modelId,n.mcpTools,n.skillIds,n.config]),
+const editKey = computed(() => JSON.stringify([flow.value.variables,flow.value.nodes.map(n => [n.id,n.label,n.value,n.type,n.agentId,n.modelId,n.mcpTools,n.skillIds,n.config,n.assignments]),
   flow.value.edges, input.value]))
 watch(editKey, () => { result.value = undefined; message.value = '' })
 const dirty = computed(() => base.value ? json.value !== base.value.baseline : json.value !== example)
@@ -179,6 +189,7 @@ onMounted(async () => {
   try {
     await Promise.all([
       api.runtime().then(r=>mode.value=r.mode),
+      api.environment().then(items=>environment.value=items),
       api.models().then(items=>models.value=items),
       api.mcpServers().then(items=>servers.value=items),
       api.skills().then(items=>skills.value=items),
@@ -234,11 +245,12 @@ function bind(snapshot: api.Snapshot, loadCanvas: boolean) {
   const incoming = readFlow(JSON.stringify(snapshot.workflow))
   if (loadCanvas) applyCanvas(incoming)
   base.value = { id: snapshot.id, revision: snapshot.revision,
-    baseline: JSON.stringify(writeFlow(incoming.name, incoming.nodes, incoming.edges)) }
+    baseline: JSON.stringify(writeFlow(incoming.name, incoming.nodes, incoming.edges,incoming.variables)) }
   versionPanel.value = undefined
   nextTick(() => notice((loadCanvas ? '已打开 V' : '已保存 V') + snapshot.revision))
 }
 function applyCanvas(incoming: ReturnType<typeof readFlow>) {
+  definitions.value=incoming.variables
   nodes.value = incoming.nodes
   edges.value = incoming.edges
   name.value = incoming.name
@@ -355,6 +367,7 @@ async function submit(run: boolean) {
       <History/> V{{base.revision}}{{dirty ? ' · 已修改' : ''}}
     </button>
     <div class="actions">
+      <button title="变量管理" :disabled="busy" @click="managingVariables=true"><Variable/>变量管理</button>
       <button title="发起对话" class="chat-entry" @click="go('chat')" :disabled="busy"><MessagesSquare/>发起对话</button>
       <button class="save-version" title="保存版本" @click="versionPanel='save'" :disabled="busy"><Save/>保存版本</button>
       <input hidden type="file" accept=".json" ref="file" @change="importFile" />
@@ -364,6 +377,7 @@ async function submit(run: boolean) {
       <button class="primary" @click="submit(true)" :disabled="busy"><Play/>{{busy ? '请稍候' : '运行'}}</button>
     </div>
   </header>
+  <VariableManager v-if="managingVariables" :flow="flow" @close="managingVariables=false"/>
   <VersionPanel v-if="versionPanel" :view="versionPanel" :workflow="flow" :base="base" :dirty="dirty"
     @close="versionPanel=undefined" @loaded="bind($event, true)" @saved="bind($event, false)"/>
   <main>
@@ -371,6 +385,7 @@ async function submit(run: boolean) {
       <h2><LayoutGrid/>节点库<button class="new" title="新建工作流" @click="createWorkflow()" :disabled="busy"><Plus/>新建</button></h2>
       <input v-model="search" type="search" class="node-search" aria-label="搜索节点" placeholder="搜索节点或功能"/>
       <button class="sample-link" @click="replace(JSON.stringify(approval))" :disabled="busy"><GraphLogo/>工单审核示例</button>
+      <button class="sample-link" @click="replace(JSON.stringify(variableSample))" :disabled="busy"><Variable/>城市记忆示例</button>
       <p v-if="!matches.length">没有匹配的节点</p>
       <section v-for="group in matches" :key="group.title" class="node-group">
       <h3>{{group.title}}<small>{{group.items.length}}</small></h3>
@@ -405,6 +420,7 @@ async function submit(run: boolean) {
               <span v-else class="kind">{{catalog[data.kind].title}}</span>
             </div>
             <div class="summary">{{ data.kind==='CONDITION' ? '条件 · '+data.value :
+              data.kind==='ASSIGN' ? (data.assignments?.length ? data.assignments.map(a=>a.target).join(' · ') : 'vars.'+data.value) :
               data.kind==='TEMPLATE' ? data.value : ['AGENT','LLM'].includes(data.kind) ? (data.agentId ? agentLabel(data.agentId) +
                 (findAgent(data.agentId) ? ' / '+modelLabel(findAgent(data.agentId)?.modelId ?? undefined) : '') : modelLabel(data.modelId)) : catalog[data.kind].desc }}</div>
             <template v-if="branching.includes(data.kind)">
@@ -487,7 +503,8 @@ async function submit(run: boolean) {
         </template>
         <NodeSettings v-else :key="active.id+'-'+active.data.kind" :data="active.data" :sources="sources"
           :servers="servers" :models="models" :mode="mode" v-model:value="nodeValue" v-model:model="nodeModel"
-          @manage="manage" @configure="setAccess({config:$event})" @tools="setAccess({mcpTools:$event})"/>
+          @manage="manage" @configure="setAccess({config:$event})" @tools="setAccess({mcpTools:$event})"
+          @assign="setAccess({assignments:$event,value:$event.length?'':'result'})"/>
         <VariableField v-if="active.data.kind!=='START'" :key="'map-'+active.id" :sources="sources"
           :title="active.data.kind==='END'?'最终输出':'节点输入'" v-model="mapping" placeholder="默认使用上一节点输出"/>
         <p v-if="active.data.kind==='START'">接收本轮原始输入。可在后续节点的变量菜单中引用。</p>
@@ -508,6 +525,7 @@ async function submit(run: boolean) {
         <template v-if="result">
           <h3>{{waiting?'等待处理':'输出结果'}}</h3>
           <div class="output">{{result.output}}</div>
+          <VariableTrace v-if="result.steps.some(s=>s.changes?.length)" :steps="result.steps"/>
           <p v-if="waiting">试运行暂停最多 15 分钟，长期等待请使用「对话」。</p>
           <div v-if="waiting?.type==='APPROVAL'" class="decisions">
             <button class="primary" @click="continueRun('yes')" :disabled="busy">通过</button>

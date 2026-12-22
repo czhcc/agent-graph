@@ -41,6 +41,13 @@ async function request<T>(path: string, data?: unknown): Promise<T> {
 }
 
 export const runtime = () => request<{mode:string}>('runtime')
+export type EnvironmentEntry = {name:string;type:import('./workflow').VariableType;description:string;
+  sensitive:boolean;value:string|null;version:number}
+export const environment=()=>request<EnvironmentEntry[]>('environment')
+export const saveEnvironment=(entry:Omit<EnvironmentEntry,'version'>&{expectedVersion?:number})=>
+  request<EnvironmentEntry>('environment',entry)
+export const deleteEnvironment=(entry:EnvironmentEntry)=>
+  request('environment/'+entry.name+'/delete',{expectedVersion:entry.version})
 export const validate = (workflow: Workflow) => request<{valid:boolean}>('workflows/validate', workflow)
 export const execute = (workflow: Workflow, input: string, workflowId?:string) => request<Result>('runs', {workflow, input, workflowId})
 

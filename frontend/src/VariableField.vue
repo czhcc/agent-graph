@@ -2,6 +2,8 @@
 import { computed, nextTick, ref } from 'vue'
 import { Braces } from '@lucide/vue'
 import { branching, type Workflow } from './workflow'
+import {useVariables} from './variableContext'
+const {definitions,environment}=useVariables()
 
 const props = defineProps<{title:string; sources:Workflow['nodes']; rows?:number; locals?:boolean; placeholder?:string}>()
 const model = defineModel<string>({default:''})
@@ -9,12 +11,12 @@ const editor = ref<HTMLTextAreaElement|HTMLInputElement>()
 const optional = ref(false)
 const visible = ref(false)
 const systemVariables = [
-  {key:'sys.query', label:'本轮原始问题'},
-  {key:'sys.conversation_id', label:'会话 ID'},
-  {key:'sys.user_id', label:'当前用户 ID'},
-  {key:'sys.workflow_id', label:'工作流 ID'},
-  {key:'sys.run_id', label:'运行 ID'},
-  {key:'sys.turn_number', label:'对话轮次'},
+  {key:'sys.query', label:'本轮原始问题', type:'String'},
+  {key:'sys.conversation_id', label:'会话 ID', type:'String'},
+  {key:'sys.user_id', label:'当前用户 ID', type:'String'},
+  {key:'sys.workflow_id', label:'工作流 ID', type:'String'},
+  {key:'sys.run_id', label:'运行 ID', type:'String'},
+  {key:'sys.turn_number', label:'对话轮次', type:'Number'},
 ]
 const choices = computed(()=>{
   return props.sources.map(n=>{
@@ -49,9 +51,19 @@ function insert(event:Event) {
       <select :aria-label="title+'上游变量'" @change="insert">
         <option value="">选择变量插入光标处</option>
         <optgroup label="系统变量">
-          <option v-for="item in systemVariables" :key="item.key" :value="item.key">{{item.label}} · {{item.key}}</option>
+          <option v-for="item in systemVariables" :key="item.key" :value="item.key">{{item.label}} · {{item.key}} · {{item.type}}</option>
         </optgroup>
         <option value="input">当前输入 · input</option>
+        <optgroup v-for="scope in ['vars','conversation']" :key="scope" :label="scope==='vars'?'工作流变量':'会话变量'">
+          <option v-for="v in definitions.filter(d=>d.scope===scope)" :key="v.name" :value="scope+'.'+v.name">
+            {{v.name}} · {{v.type}}{{v.description?' · '+v.description:''}}
+          </option>
+        </optgroup>
+        <optgroup label="环境变量">
+          <option v-for="v in environment.filter(d=>!d.sensitive)" :key="v.name" :value="'env.'+v.name">
+            {{v.name}} · {{v.type}}{{v.description?' · '+v.description:''}}
+          </option>
+        </optgroup>
         <template v-if="locals">
           <option value="item">当前项 · item</option><option value="index">序号 · index</option>
           <option value="previous">上次结果 · previous</option>

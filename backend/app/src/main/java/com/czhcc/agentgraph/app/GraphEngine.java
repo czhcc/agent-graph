@@ -21,7 +21,13 @@ import static com.czhcc.agentgraph.app.NodeActions.*;
 final class GraphEngine {
     record Step(String id, String label, Type type, String input, String output,
                 String branch, long elapsedMs, String status, String model, List<McpTools.Call> toolCalls,
-                List<SkillSession.Load> skillLoads, String agent, List<RuntimeTrace.Event> events) {}
+                List<SkillSession.Load> skillLoads, String agent, List<RuntimeTrace.Event> events,
+                List<Variables.Change> changes) {
+        Step(String id,String label,Type type,String input,String output,String branch,long elapsedMs,String status,
+             String model,List<McpTools.Call> calls,List<SkillSession.Load> loads,String agent,List<RuntimeTrace.Event> events) {
+            this(id,label,type,input,output,branch,elapsedMs,status,model,calls,loads,agent,events,List.of());
+        }
+    }
 
     interface Observer extends Consumer<Step> {
         default boolean streaming() { return false; }
@@ -44,36 +50,60 @@ final class GraphEngine {
     private final AgentNode agent;
     private final RevisionRepository revisions;
     private final String origins;
+    private final EnvironmentCatalog environment;
 
     GraphEngine(AgentNode agent) { this(agent,null,""); }
 
+    GraphEngine(AgentNode agent, RevisionRepository revisions,String origins) { this(agent,revisions,origins,null); }
+
     @Autowired
-    GraphEngine(AgentNode agent, RevisionRepository revisions, @Value("${agent.http-origins:}") String origins) {
+    GraphEngine(AgentNode agent, RevisionRepository revisions, @Value("${agent.http-origins:}") String origins,
+                EnvironmentCatalog environment) {
+        this.environment=environment;
         this.agent = agent;
         this.revisions = revisions;
         this.origins = origins;
     }
 
     private record Definition(WorkflowValidator.Plan plan, AgentNode.Bindings bindings, Map<String,Definition> children,
-                              Workflow flow) {}
+                              Workflow flow,List<EnvironmentCatalog.View> environment) {}
 
-    private Definition prepare(Workflow flow,AgentNode.Bindings bindings,int depth,AtomicInteger count) {
+    private Definition prepare(Workflow flow,AgentNode.Bindings bindings) {
+        var globals=new HashMap<String,EnvironmentCatalog.View>();
+        if (environment!=null) for (var entry:environment.list()) globals.put(entry.name(),entry);
+        return prepare(flow,bindings,0,new AtomicInteger(),globals);
+    }
+
+    private Definition prepare(Workflow flow,AgentNode.Bindings bindings,int depth,AtomicInteger count,
+                               Map<String,EnvironmentCatalog.View> globals) {
         require(depth<=4 && count.incrementAndGet()<=32,"子工作流最多嵌套 4 层，总引用最多 31 个");
         var plan = WorkflowValidator.check(flow);
+        var referenced=new LinkedHashSet<EnvironmentCatalog.View>();
+        for (String name:plan.environment()) {
+            var entry=globals.get(name);
+            require(entry!=null,"环境变量不存在："+name);
+            require(!entry.sensitive(),"敏感变量仅可用于 HTTP 节点的 Bearer 凭证");
+            referenced.add(entry);
+        }
         var children = new HashMap<String,Definition>();
         for (var node : flow.nodes()) {
+            if (!node.option("bearer").isEmpty()) {
+                var entry=globals.get(node.option("bearer"));
+                require(entry!=null && entry.sensitive(),"请指定有效的敏感环境变量");
+                referenced.add(entry);
+            }
             require(depth==0 || (node.type()!=Type.APPROVAL && node.type()!=Type.INPUT),"等待交互的节点请放在主工作流中");
             if (node.option("workflowId").isEmpty()) continue;
             var row = revisions.findByWorkflowIdAndRevision(UUID.fromString(node.option("workflowId")),
                     Integer.parseInt(node.option("revision"))).orElseThrow(() -> new IllegalArgumentException("子工作流版本不存在"));
-            children.put(node.id(),prepare(Variables.JSON.readValue(row.definition, Workflow.class), null, depth+1,count));
+            children.put(node.id(),prepare(Variables.JSON.readValue(row.definition, Workflow.class), null, depth+1,count,globals));
         }
-        return new Definition(plan,bindings==null ? agent.bind(flow) : bindings,children,flow);
+        return new Definition(plan,bindings==null ? agent.bind(flow) : bindings,children,flow,List.copyOf(referenced));
     }
 
     void validate(Workflow flow) {
         var execution = new Execution(RunContext.preview("", "", "", null),List.of(),s -> {},null);
-        validate(execution,prepare(flow,null,0,new AtomicInteger()));
+        validate(execution,prepare(flow,null));
     }
 
     private void validate(Execution execution,Definition def) {
@@ -94,7 +124,7 @@ final class GraphEngine {
         var input = context.query();
         require(input!=null && !input.isBlank() && input.length()<=8000,"输入须为 1 至 8000 个字符");
         var execution = new Execution(context,history,observer,resume);
-        var def = prepare(flow,bindings,0,new AtomicInteger());
+        var def = prepare(flow,bindings);
         var main = new Run(execution,def,"");
         try {
             String output = main.invoke(input);
@@ -174,7 +204,7 @@ final class GraphEngine {
             this.exec=exec;
             this.def=def;
             this.prefix=prefix;
-            this.vars=new Variables(context);
+            this.vars=new Variables(context,def.plan.definitions());
         }
 
         String invoke(String input) {
@@ -288,6 +318,7 @@ final class GraphEngine {
                 String branch = "";
                 String output = input;
                 String status = "SUCCEEDED";
+                List<Variables.Change> changes=List.of();
                 switch (node.type()) {
                     case CONDITION -> branch = matches(node,input,vars.render(value,input)) ? "yes" : "no";
                     case TEMPLATE, OUTPUT -> output = vars.render(value,input);
@@ -316,7 +347,7 @@ final class GraphEngine {
                     case HTTP -> {
                         String payload = value.isBlank() ? ("GET".equals(node.option("method")) ? "" : input)
                                 : vars.render(value,input,Map.of(),true);
-                        output = http(node,payload,origins);
+                        output = http(node,payload,origins,environment);
                     }
                     case CODE -> output = code(value,input);
                     case INPUT, APPROVAL -> {
@@ -327,11 +358,13 @@ final class GraphEngine {
                         else branch = exec.resume.reply;
                     }
                     case SUBFLOW -> output = body(node,input,1);
-                    case START, END, PARALLEL, ASSIGN -> { }
+                    case START -> changes=vars.initial(prefix,def.environment);
+                    case ASSIGN -> changes=vars.assign(node,input);
+                    case END, PARALLEL -> { }
                 }
                 Variables.limit(output.length());
                 var step = new Step(key,node.label(),node.type(),input,output,branch,elapsed(before),status,model,
-                        List.copyOf(calls),List.copyOf(loads),agentLabel,trace.finish());
+                        List.copyOf(calls),List.copyOf(loads),agentLabel,trace.finish(),changes);
                 vars.publish(node,step);
                 exec.record(step);
                 return step;

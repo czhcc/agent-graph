@@ -3,9 +3,13 @@ import { ref, computed, onMounted, watch } from 'vue'
 import * as api from './api'
 import type { Data, Options, ToolRef, Workflow } from './workflow'
 import VariableField from './VariableField.vue'
+import AssignmentEditor from './AssignmentEditor.vue'
+import type { Assignment } from './workflow'
+import { useVariables } from './variableContext'
+const {environment}=useVariables()
 
 const props=defineProps<{data:Data; sources:Workflow['nodes']; servers:api.McpServer[]; models:api.ModelProfile[]; mode:string}>()
-const emit=defineEmits<{configure:[config:Options];tools:[tools:ToolRef[]];manage:[kind:'model'|'mcp']}>()
+const emit=defineEmits<{configure:[config:Options];tools:[tools:ToolRef[]];manage:[kind:'model'|'mcp'];assign:[rules:Assignment[]]}>()
 const value=defineModel<string>('value',{required:true})
 const model=defineModel<string>('model',{required:true})
 const kind=props.data.kind
@@ -23,6 +27,7 @@ const separator=setting('separator')
 const action=setting('mode',kind==='LIST'?'unique':'join')
 const method=setting('method','GET')
 const url=setting('url')
+const bearer=setting('bearer')
 const child=setting('workflowId')
 const revision=setting('revision')
 const choices=ref<api.Entry[]>([])
@@ -122,8 +127,8 @@ async function loadFile(e:Event) {
     <label>{{kind==='DOCUMENT'?'文档正文（留空使用上游输入）':'知识内容（每行一段）'}}<textarea v-model="value" rows="7" maxlength="64000"/></label>
     <p>导入内容会随流程保存和导出。{{kind==='DOCUMENT'?'支持纯文本、Markdown、HTML 和 JSON 文本。':'按输入关键词匹配，返回命中度最高的段落。'}}</p>
   </template>
-  <label v-if="kind==='ASSIGN'">变量名<input v-model="value" maxlength="48" placeholder="result"/></label>
-  <p v-if="kind==='ASSIGN'">通过 <span v-text="'{{vars.'+value+'}}'"></span> 引用本次运行的值。</p>
+  <AssignmentEditor v-if="kind==='ASSIGN'" v-model="value" :rules="data.assignments??[]" :sources="sources"
+    @assign="emit('assign',$event)"/>
   <label v-if="kind==='LIST'">处理方式<select v-model="action">
     <option v-for="(name,key) in {unique:'去重',sort:'排序',reverse:'反转',count:'计数',join:'拼接',first:'第一项',last:'最后一项'}" :key="key" :value="key">{{name}}</option>
   </select></label>
@@ -161,6 +166,11 @@ async function loadFile(e:Event) {
     <label>请求地址<input v-model="url" placeholder="https://example.org/api"/></label>
     <VariableField :title="method==='POST'?'JSON 请求体':'查询参数（JSON 对象）'" v-model="value" :sources="sources" :rows="4"
       :placeholder="method==='POST'?'留空发送节点输入':'留空不追加查询参数'"/>
+    <label>Bearer 凭证<select v-model="bearer">
+      <option value="">不使用凭证</option>
+      <option v-for="entry in environment.filter(e=>e.sensitive)" :key="entry.name" :value="entry.name">env.{{entry.name}}</option>
+      <option v-if="bearer&&!environment.some(e=>e.sensitive&&e.name===bearer)" :value="bearer" disabled>凭证不可用</option>
+    </select></label>
     <p>服务端需通过 AGENT_GRAPH_HTTP_ORIGINS 允许目标来源。请勿在地址中填写密钥。</p>
   </template>
   <template v-if="kind==='CODE'">

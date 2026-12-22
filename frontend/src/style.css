@@ -147,6 +147,14 @@ footer i { height:12px; border-right:1px solid var(--line); margin:0 5px }
 @media(max-width:1180px) {
   .actions button[title$="JSON"] { font-size:0; gap:0 }
 }
+@media(max-width:1210px) {
+  .editor header .save:has(svg) { display:none }
+  .editor header .name { flex:1 }
+  .editor header .name input { width:100%; max-width:180px }
+}
+@media(min-width:861px) and (max-width:1020px) {
+  .actions button[title="变量管理"] { font-size:0; gap:0 }
+}
 @media(max-width:860px) {
   header { flex-wrap:wrap; padding:8px 12px }
   .actions { width:100%; justify-content:space-between; flex-wrap:wrap }

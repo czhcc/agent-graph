@@ -34,6 +34,54 @@ class NodeExecutionTest {
                 new Edge("a","t",""),new Edge("b","t",""),new Edge("t","e","")));
     }
 
+    private Node write(String id,Assignment... rules) {
+        return new Node(id,ASSIGN,id,"",0,0,null,null,null,null,null,List.of(rules));
+    }
+
+    private Workflow declared(Workflow flow) {
+        return new Workflow(1,"变量",flow.nodes(),flow.edges(),List.of(
+                new Variable("vars","city","String","广州","城市"),
+                new Variable("conversation","total","Number","0.1","累计"),
+                new Variable("vars","ok","Boolean","false","开关"),
+                new Variable("vars","profile","Object","{\"city\":\"深圳\"}","档案"),
+                new Variable("vars","items","Array","[]","明细")));
+    }
+
+    @Test void sequentialTypedOperationsSupportPathsAndClearAndReset() {
+        var flow=declared(line(write("edit",
+                new Assignment("vars.city","APPEND","-{{vars.profile.city}}"),
+                new Assignment("conversation.total","ADD","0.2"),
+                new Assignment("vars.ok","SET","true"),
+                new Assignment("vars.items","APPEND","{\"price\":{{conversation.total}}}"),
+                new Assignment("vars.items","APPEND","{{vars.city}}"),
+                new Assignment("vars.profile","CLEAR",""),
+                new Assignment("vars.city","RESET","")),
+                n("view",TEMPLATE,"{{vars.city}}|{{vars.items.0.price}}|{{vars.items.1}}|{{vars.profile}}|{{vars.ok}}")));
+        var result=engine.run(flow,"A");
+        assertEquals("广州|0.3|广州-深圳||true",result.output());
+        var changes=result.steps().get(1).changes();
+        assertEquals(7,changes.size());
+        assertEquals("广州-深圳",changes.getLast().before());
+        assertNull(changes.get(5).after());
+        assertEquals("广州",changes.getLast().after());
+    }
+
+    @Test void rejectsInvalidTargetsAndRacingBranchesButAllowsIndependentWrites() {
+        var city=new Assignment("vars.city","SET","北京");
+        for (var rule:List.of(new Assignment("vars.city","ADD","1"),new Assignment("sys.query","SET","x"),
+                new Assignment("env.city","CLEAR",""),new Assignment("vars.ok","SET","notBoolean"),
+                new Assignment("vars.missing","SET","x"),new Assignment("vars.profile","SET","[]"))) {
+            assertThrows(IllegalArgumentException.class,()->engine.validate(declared(line(write("a",rule)))));
+        }
+        var fork=n("f",PARALLEL,"");
+        var join=n("t",JOIN,"{{vars.city}} {{vars.ok}}");
+        assertThrows(IllegalArgumentException.class,()->engine.validate(declared(split(fork,write("a",city),write("b",city),join))));
+        assertThrows(IllegalArgumentException.class,()->engine.validate(declared(split(fork,write("a",city),
+                n("b",TEMPLATE,"{{vars.city}}"),join))));
+        var flow=declared(split(fork,write("a",city),write("b",new Assignment("vars.ok","SET","true")),join));
+        assertEquals("北京 true",engine.run(flow,"X").output());
+    }
+
     @Test void referencesAndCollections() {
         var flow = line(n("x",EXTRACT,"name,age"),n("v",ASSIGN,"person","input","{{x.output.name}}"),
                 n("l",LOOP,"{{previous}}{{index}}","limit","4","until","2"),
@@ -101,6 +149,32 @@ class NodeExecutionTest {
                     n("b",HTTP,"","url",url+"/second","method","GET"),n("t",JOIN,"{{a.output}}+{{b.output}}"));
             assertThrows(GraphEngine.ExecutionFailure.class,()->engine.run(flow,"X"));
             assertEquals("/first+/second",new GraphEngine(agent,null,url).run(flow,"X").output());
+        } finally { server.stop(0); }
+    }
+
+    @Test void credentialsOnlyReachTheAllowedHttpHeaderAndEchoIsMasked() throws Exception {
+        var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        var env=new EnvironmentCatalog(null,null) {
+            @Override public List<View> list() {
+                return List.of(new View("api","String","",true,null,0));
+            }
+            @Override public String bearer(String name) { return "dummy-credential"; }
+        };
+        try {
+            server.createContext("/",exchange -> {
+                String header=exchange.getRequestHeaders().getFirst("Authorization");
+                byte[] bytes=("Bearer dummy-credential".equals(header)?header:"missing").getBytes();
+                exchange.sendResponseHeaders(200,bytes.length);
+                try (var stream=exchange.getResponseBody()) { stream.write(bytes); }
+            });
+            server.start();
+            String url="http://127.0.0.1:"+server.getAddress().getPort();
+            var flow=line(n("api",HTTP,"","url",url+"/","method","GET","bearer","api"));
+            var isolated=new GraphEngine(agent,null,url,env);
+            var result=isolated.run(flow,"test");
+            assertEquals("Bearer [已隐藏]",result.output());
+            assertFalse(Variables.JSON.writeValueAsString(result).contains("dummy-credential"));
+            assertThrows(IllegalArgumentException.class,()->isolated.validate(line(n("t",TEMPLATE,"{{env.api}}"))));
         } finally { server.stop(0); }
     }
 

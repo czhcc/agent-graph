@@ -21,9 +21,10 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 final class NodeActions {
     private static final Set<String> OPTIONS = Set.of("input","operator","limit","until","separator",
-            "mode","url","method","workflowId","revision");
+            "mode","url","method","workflowId","revision","bearer");
 
     static void validate(Node n) {
+        require(n.type()==Type.HTTP || n.option("bearer").isEmpty(),"仅 HTTP 节点支持环境凭证");
         require(n.config().entrySet().stream().allMatch(e -> OPTIONS.contains(e.getKey()) &&
                 e.getValue()!=null && e.getValue().length()<=4000), "节点配置无效：" + n.label());
         require(n.text().length() <= (n.type()==Type.KNOWLEDGE || n.type()==Type.DOCUMENT ? 64000 : 4000),
@@ -200,7 +201,7 @@ final class NodeActions {
         return uri;
     }
 
-    static String http(Node n,String body,String origins) {
+    static String http(Node n,String body,String origins,EnvironmentCatalog environment) {
         var uri = address(n);
         String origin = uri.getScheme()+"://"+uri.getRawAuthority();
         if (Arrays.stream(origins.split(",")).map(String::strip).noneMatch(origin::equalsIgnoreCase))
@@ -212,6 +213,8 @@ final class NodeActions {
             if (!params.isEmpty()) uri=URI.create(uri.toASCIIString()+(uri.getRawQuery()==null ? "?" : "&")+params);
         }
         var builder = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(12));
+        String bearer=n.option("bearer").isEmpty() ? null : environment.bearer(n.option("bearer"));
+        if (bearer!=null) builder.header("Authorization","Bearer "+bearer);
         if ("POST".equals(n.option("method"))) builder.header("Content-Type","application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body));
         try (var client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4))
@@ -224,7 +227,8 @@ final class NodeActions {
                 Thread.startVirtualThread(read);
                 var bytes = read.get(12,TimeUnit.SECONDS);
                 if (bytes.length>64000) throw new Problem("HTTP 响应超过 64 KB");
-                return new String(bytes,UTF_8);
+                var result=new String(bytes,UTF_8);
+                return bearer==null ? result : result.replace(bearer,"[已隐藏]");
             }
         } catch (java.io.IOException | InterruptedException | TimeoutException | ExecutionException ex) {
             throw new Problem("HTTP 连接失败或超时");

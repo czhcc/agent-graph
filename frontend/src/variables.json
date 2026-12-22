@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "name": "城市记忆示例",
+  "variables": [
+    {"scope":"conversation","name":"city","type":"String","defaultValue":"尚未指定","description":"本次会话最近指定的城市"},
+    {"scope":"conversation","name":"visits","type":"Number","defaultValue":"0","description":"本次会话累计查询次数"},
+    {"scope":"vars","name":"topic","type":"String","defaultValue":"今天","description":"本轮查询日期"}
+  ],
+  "nodes": [
+    {"id":"start","type":"START","label":"输入城市或追问","value":"","x":160,"y":0},
+    {"id":"route","type":"CONDITION","label":"是否追问明天","value":"明天","x":160,"y":130},
+    {"id":"follow","type":"ASSIGN","label":"沿用城市","value":"","x":0,"y":300,
+      "assignments":[{"target":"vars.topic","operation":"SET","value":"明天"}]},
+    {"id":"remember","type":"ASSIGN","label":"记住城市","value":"","x":320,"y":300,
+      "assignments":[{"target":"conversation.city","operation":"SET","value":"{{sys.query}}"}]},
+    {"id":"count","type":"ASSIGN","label":"累计查询次数","value":"","x":160,"y":440,
+      "assignments":[{"target":"conversation.visits","operation":"ADD","value":"1"}]},
+    {"id":"end","type":"END","label":"展示查询条件","value":"","x":160,"y":570,
+      "config":{"input":"第 {{conversation.visits}} 次查询 · **{{conversation.city}}** · {{vars.topic}}"}}
+  ],
+  "edges": [
+    {"source":"start","target":"route"},
+    {"source":"route","target":"follow","branch":"yes"},
+    {"source":"route","target":"remember","branch":"no"},
+    {"source":"follow","target":"count"},
+    {"source":"remember","target":"count"},
+    {"source":"count","target":"end"}
+  ]
+}
