@@ -41,7 +41,7 @@ final class AgentNode {
                     throw new IllegalStateException("请设置 AGENT_API_KEY、AGENT_MODEL 和有效的 AGENT_BASE_URL");
                 }
                 yield OpenAIChatModel.builder().apiKey(key).baseUrl(url)
-                        .modelName(modelName).stream(false).build();
+                        .modelName(modelName).httpTransport(ChatTransport.INSTANCE).stream(false).build();
             }
             default -> throw new IllegalStateException("AGENT_MODE 只支持 demo 或 openai");
         };
@@ -107,11 +107,13 @@ final class AgentNode {
     String complete(Model selected, String prompt, String input) {
         var messages = List.of(Msg.builderForRole(MsgRole.SYSTEM).name("system").textContent(prompt).build(),
                 Msg.builderForRole(MsgRole.USER).name("user").textContent(input).build());
-        var response = selected.stream(messages, List.of(), GenerateOptions.builder().build())
-                .blockLast(Duration.ofSeconds(45));
-        if (response == null || response.getContent() == null) throw new IllegalStateException();
         var answer = new StringBuilder();
-        for (var block : response.getContent()) if (block instanceof TextBlock text) answer.append(text.getText());
+        selected.stream(messages, List.of(), GenerateOptions.builder().build())
+                .doOnNext(response -> {
+                    if (response.getContent() == null) return;
+                    for (var block : response.getContent()) if (block instanceof TextBlock text) answer.append(text.getText());
+                    Variables.limit(answer.length());
+                }).then().block(Duration.ofSeconds(45));
         if (answer.toString().isBlank()) throw new IllegalStateException();
         return answer.toString();
     }
@@ -121,17 +123,17 @@ final class AgentNode {
     record Exchange(String question, String answer) {}
 
     String execute(Model selected, String prompt, String input, String session, List<Exchange> history) {
-        return execute(selected, prompt, input, session, history, List.of(), List.of(), List.of(), List.of());
+        return execute(selected, prompt, input, session, history, List.of(), List.of(), List.of(), List.of(), null);
     }
 
     String execute(Model selected, String prompt, String input, String session, List<Exchange> history,
                    List<McpCatalog.Grant> grants, List<McpTools.Call> calls,
-                   List<SkillCatalog.Selection> selectedSkills, List<SkillSession.Load> loads) {
+                   List<SkillCatalog.Selection> selectedSkills, List<SkillSession.Load> loads, RuntimeTrace trace) {
         var context = RuntimeContext.builder().sessionId(session).userId("local").build();
-        try (var tools = new McpTools(grants, calls, !selectedSkills.isEmpty())) {
+        try (var tools = new McpTools(grants, calls, !selectedSkills.isEmpty(), trace)) {
             var builder = ReActAgent.builder().name("worker").sysPrompt(prompt)
                     .model(selected).toolkit(tools.toolkit()).maxIters(grants.isEmpty() && selectedSkills.isEmpty() ? 2 : 6);
-            if (!selectedSkills.isEmpty()) new SkillSession(selectedSkills, loads).configure(builder, tools.toolkit());
+            if (!selectedSkills.isEmpty()) new SkillSession(selectedSkills, loads, trace).configure(builder, tools.toolkit());
             try (var agent = builder.build()) {
                 return respond(agent, input, history, context);
             }

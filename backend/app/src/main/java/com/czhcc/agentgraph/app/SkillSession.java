@@ -3,6 +3,8 @@ package com.czhcc.agentgraph.app;
 import io.agentscope.core.ReActAgent;
 import io.agentscope.core.hook.Hook;
 import io.agentscope.core.hook.HookEvent;
+import io.agentscope.core.hook.ActingEvent;
+import io.agentscope.core.hook.PreActingEvent;
 import io.agentscope.core.hook.PostActingEvent;
 import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.skill.SkillBox;
@@ -18,8 +20,11 @@ final class SkillSession implements Hook {
 
     private final Map<String, SkillCatalog.Selection> allowed = new HashMap<>();
     private final List<Load> loads;
+    private final RuntimeTrace trace;
+    private final Map<String, RuntimeTrace.Call> active = new java.util.concurrent.ConcurrentHashMap<>();
 
-    SkillSession(List<SkillCatalog.Selection> skills, List<Load> loads) {
+    SkillSession(List<SkillCatalog.Selection> skills, List<Load> loads, RuntimeTrace trace) {
+        this.trace = trace;
         this.loads = loads;
         for (var item : skills) allowed.put(item.skill().getSkillId(), item);
     }
@@ -33,13 +38,20 @@ final class SkillSession implements Hook {
 
     @Override
     public <T extends HookEvent> Mono<T> onEvent(T event) {
-        if (event instanceof PostActingEvent post && LOADER.equals(post.getToolUse().getName())) {
-            var args = post.getToolUse().getInput();
+        if (event instanceof ActingEvent acting && LOADER.equals(acting.getToolUse().getName())) {
+            var args = acting.getToolUse().getInput();
+            var id = Objects.toString(acting.getToolUse().getId(), "");
             var item = args == null ? null : allowed.get(args.get("skillId"));
             if (item != null) {
                 String path = Objects.toString(args.get("path"), "");
                 boolean known = path.equals("SKILL.md") || item.skill().getResources().containsKey(path);
+                String label = item.skill().getName()+" v"+(item.version()+1)+" / "+(known ? path : "未知资源");
+                if (event instanceof PreActingEvent) active.put(id, trace.start("SKILL", label, null));
+                if (!(event instanceof PostActingEvent post)) return Mono.just(event);
                 boolean success = known && post.getToolResult() != null && post.getToolResult().getState() == ToolResultState.SUCCESS;
+                var call = active.remove(id);
+                if (call == null) call = trace.start("SKILL", label, null);
+                call.end(success, null);
                 loads.add(new Load(item.skill().getName(), item.version(), known ? path : "未知资源",
                         success ? "SUCCEEDED" : "FAILED"));
             }

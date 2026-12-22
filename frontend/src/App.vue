@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue'
 import { Background, Handle, Position, VueFlow, setupVueFlow, type Connection, type Edge } from '@xyflow/vue'
 import { PanelLeftClose, PanelLeftOpen, ArrowLeft, BookOpen, Plug, Cpu, LogOut, MessagesSquare, Bot, Check, FolderOpen, Save, History, CircleCheck, Download, GripVertical,
   LayoutGrid, ListChecks, Maximize, Minus, Pencil, Play, Plus, RotateCcw, SlidersHorizontal,
@@ -16,12 +16,12 @@ import SkillPicker from './SkillPicker.vue'
 import McpPanel from './McpPanel.vue'
 import ToolPicker from './ToolPicker.vue'
 import ModelPanel from './ModelPanel.vue'
-import ChatRoom from './ChatRoom.vue'
 import WorkflowLibrary from './WorkflowLibrary.vue'
 import VersionPanel from './VersionPanel.vue'
 import sample from './example.json'
 import approval from './approval.json'
 
+const ChatRoom = defineAsyncComponent(() => import('./ChatRoom.vue'))
 defineEmits<{ logout: [] }>()
 defineProps<{user:string}>()
 const menus = [

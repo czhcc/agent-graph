@@ -89,7 +89,7 @@ class ModelCatalog {
         require(row != null, "模型配置不存在，请在智能体节点重新选择");
         require(row.enabled, "模型已停用，请重新选择或启用“" + row.name + "”");
         var model = OpenAIChatModel.builder().modelName(row.modelName).baseUrl(row.baseUrl)
-                .apiKey(secrets.decrypt(row)).stream(false).build();
+                .apiKey(secrets.decrypt(row)).httpTransport(ChatTransport.INSTANCE).stream(false).build();
         return new Selection(row.name + " · " + row.modelName, model);
     }
 

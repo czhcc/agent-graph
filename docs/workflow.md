@@ -31,6 +31,7 @@
 | `GET /api/chats/{id}` | 可选 `before`，不含该轮 | `chat`、按时间顺序排列的最近 30 轮 `messages`、`hasEarlier` |
 | `POST /api/chats/{id}/turns` | `expectedTurn`、`input` | 202，提交下一轮 |
 | `GET /api/chats/{id}/turns/{turnId}` | 无 | 本轮 `message` 和有序的节点 `steps` |
+| `GET /api/chats/{id}/turns/{turnId}/events` | 当前会话的登录 Cookie | SSE，事件名 `turn`，返回本轮进度及最终结果 |
 
 首轮请求二选一。传入 `agentId` 时不能同时传入工作流 ID 或版本号。续聊只能使用当前会话的对象。会话摘要通过 `kind` 区分来源。
 
@@ -39,7 +40,14 @@
 
 迁移 V8（[H2](../backend/bootstart/src/main/resources/db/migration/h2/V8__agent_chat.sql)、[PostgreSQL](../backend/bootstart/src/main/resources/db/migration/postgresql/V8__agent_chat.sql)）为 `ag_chat` 增加智能体 ID 和名称。数据库约束保证每条会话只对应一种来源，保留原工作流版本外键。直接会话保留智能体 ID 和名称快照，删除或停用智能体不会删除历史，也不会回退到默认模型继续发送。
 
-创建和续聊的 202 响应包含 `chat` 和 `message`。客户端使用 `chat.id` 和 `message.id` 查询运行状态。前端执行中每 650 毫秒查询一次，直到 `WAITING`、`SUCCEEDED` 或 `FAILED`。节点轨迹在节点开始和结束时分别写入。快速节点可能在两次轮询之间完成。响应按轮返回完整文本，不做逐字流式输出。
+创建、续聊和恢复执行的 202 响应包含 `chat` 和 `message`。前端使用 `chat.id` 和 `message.id` 订阅该轮的 `/events`。服务端校验会话归属和轮次。SSE 数据为 JSON。
+
+- 运行帧包含 `steps`，`message` 为空。首帧给出当前节点快照，随后仅传变化的节点。按 `step.id` 替换并保持首次出现的顺序。运行中 `output` 是本次模型调用已生成的累计文本，前端不重复拼接。快速更新可以合并。
+- 结束帧包含完整的 `message` 和 `steps`。状态为 `SUCCEEDED`、`FAILED` 或 `WAITING` 时以持久化结果为准。订阅已结束的轮次会直接返回结束帧。
+- 断线后查询轮次详情，仍在运行就重新订阅。订阅只读，不触发重新执行。临时分片只留在执行实例内存中，节点开始、结束和整轮结束时更新数据库。若没有活动流但数据库仍为 `RUNNING`，接口先返回现有详情再关闭，客户端稍后重连。多实例部署需将请求路由到执行该轮的实例才能看到实时分片。反向代理请关闭该路径的响应缓冲（例如 Nginx 的 `proxy_buffering off`）。
+- 智能体与工作流模型调用请求 `stream=true`。仅转发公开的文本块，模型推理块和系统提示词不作为调试事件发送。兼容忽略流式参数而返回单个 JSON 的接口。工作流中的 `AGENT` 和 `LLM` 在消息区显示生成过程，其他节点可在调试面板检查。对话和历史按 Markdown 渲染，禁用原始 HTML 和远程图片加载，链接仅允许 HTTP(S)。
+
+`steps[].events` 按调用开始顺序记录 `kind`、`name`、`status`、`elapsedMs`。模型事件（`MODEL`）有用量时附带 `inputTokens` 和 `outputTokens`。工具事件（`MCP`）包含参数 `arguments` 和结果 `result` 的显示文本。加载事件（`SKILL`）标出名称、版本与路径。历史记录没有此字段时仍可读取 `toolCalls` 和 `skillLoads`。沿用现有轨迹 JSON，无新增数据库迁移。
 
 续聊时传入最近一次读取的 `chat.turnCount` 作为 `expectedTurn`。轮次过期或上一轮正在运行时返回 409。工作流会话绑定一个工作流 ID 和版本号，归档后可继续旧会话，无法从归档工作流新建会话。每次智能体调用按时间顺序注入最近的完整成功问答对，最多 10 轮、32000 字符，角色为 user 和 assistant。失败轮次保留用于调试。
 
@@ -150,7 +158,7 @@
 }
 ```
 
-校验依据数据库中的启用状态和工具清单，无须访问远程服务。快照只固定工具引用，后续刷新同名工具的说明和参数定义会影响下一次运行。每次执行智能体时单独注册允许的工具，遇到同名工具会为模型生成不同的函数名，实际调用时按绑定的服务和原名发起 `tools/call`。节点完成后，试运行和对话轨迹的 `steps[].toolCalls` 记录 `server`、`tool`、`status`（`SUCCEEDED` 或 `FAILED`）和 `elapsedMs`。工具调用记录不保存原始参数、响应体或凭证。模型生成的回答可能包含工具返回的信息。
+校验依据数据库中的启用状态和工具清单，无须访问远程服务。快照只固定工具引用，后续刷新同名工具的说明和参数定义会影响下一次运行。每次执行智能体时单独注册允许的工具，遇到同名工具会为模型生成不同的函数名，实际调用时按绑定的服务和原名发起 `tools/call`。节点完成后，试运行和对话轨迹的 `steps[].toolCalls` 记录 `server`、`tool`、`status`（`SUCCEEDED` 或 `FAILED`）和 `elapsedMs`。`events` 中的 MCP 预览会遮盖常见敏感键和当前服务令牌，参数和结果各最多 4096 个字符，每节点合计最多 32768 个字符，超限会提示截断。优先展示结构化结果，否则显示文本，非文本块显示占位提示。该处理只针对预览，不能识别所有业务敏感信息，也不改写工具实际收到的参数、节点输入输出和模型回答。
 
 ## Skill 管理与节点引用
 
@@ -251,7 +259,7 @@ HTTP 的目标来源须由服务端环境变量 `AGENT_GRAPH_HTTP_ORIGINS` 明�
 | 接口 | 请求 | 行为 |
 | --- | --- | --- |
 | `POST /api/runs/{runId}/resume` | `{"nodeId":"decision","reply":"no"}` | 同步继续试运行，内存保留最多 32 项、15 分钟，重启失效 |
-| `POST /api/chats/{id}/turns/{turnId}/resume` | `{"nodeId":"owner","reply":"张工"}` | 202，轮询原轮次。重复提交或等待节点已变化返回 409 |
+| `POST /api/chats/{id}/turns/{turnId}/resume` | `{"nodeId":"owner","reply":"张工"}` | 202，重新订阅原轮次的事件流。重复提交或等待节点已变化返回 409 |
 
 对话从数据库恢复已完成节点、变量和选中的分支，跳过已完成的外部调用。等待期间不受执行超时清理影响。继续时会重新校验当前模型、智能体、工具与 Skill 配置。无等待点的意外中断仍按失败处理。可导入 [工单审核示例](../frontend/src/approval.json) 检查通过、补充和驳回路径。
 
@@ -263,4 +271,4 @@ HTTP 的目标来源须由服务端环境变量 `AGENT_GRAPH_HTTP_ORIGINS` 明�
 - 导入前会提示确认。不会迁移供应商配置、用户消息模板、变量引用、重试策略或输出映射。请核对提示词、输入和输出后再运行。
 - 遇到其他节点类型将拒绝导入。导出的文件统一使用 Agent Graph v1，不支持直接回写 Admin。
 
-当前使用 Vue 画布和自定义执行契约。工作流版本保存在服务端，未提交草稿留在浏览器。对话和逐轮轨迹持久化，单独的画布试运行不进入对话历史。对话使用轮询获取进度。
+当前使用 Vue 画布和自定义执行契约。工作流版本保存在服务端，未提交草稿留在浏览器。对话和逐轮轨迹持久化，单独的画布试运行不进入对话历史。对话使用 SSE 接收实时进度。

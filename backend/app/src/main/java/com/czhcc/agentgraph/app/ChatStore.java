@@ -10,7 +10,6 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
-import java.util.function.Consumer;
 
 import static com.czhcc.agentgraph.app.WorkflowValidator.require;
 import static org.springframework.http.HttpStatus.*;
@@ -37,7 +36,7 @@ class ChatStore {
     record Detail(Message message, List<GraphEngine.Step> steps) {}
     @FunctionalInterface
     interface Task {
-        GraphEngine.Result run(GraphEngine engine, Consumer<GraphEngine.Step> observer);
+        GraphEngine.Result run(GraphEngine engine, GraphEngine.Observer observer);
     }
     record Job(Summary chat, Message message, Task task, GraphEngine.Resume resume) {}
 
@@ -204,10 +203,11 @@ class ChatStore {
     }
 
     // A short transaction per transition keeps DB locks and connections out of model calls.
-    public void progress(UUID id, List<GraphEngine.Step> trace, String answer, String status) {
+    public Detail progress(UUID id, List<GraphEngine.Step> trace, String answer, String status) {
         var turn = em.find(ChatTurn.class, id, LockModeType.PESSIMISTIC_WRITE);
         if (turn.waitingNode!=null || !turn.status.equals("RUNNING")) throw new IllegalStateException("本轮对话已结束");
         finish(turn, trace, answer, status);
+        return new Detail(new Message(turn), status.equals("FAILED") ? steps(turn) : trace);
     }
 
     private void finish(ChatTurn turn, List<GraphEngine.Step> trace, String answer, String status) {
@@ -215,7 +215,8 @@ class ChatStore {
             trace = trace.stream().map(last -> !last.status().equals("RUNNING") ? last :
                     new GraphEngine.Step(last.id(),last.label(),last.type(),last.input(),"","",
                             Duration.between(turn.updatedAt,Instant.now()).toMillis(),"FAILED",last.model(),
-                            last.toolCalls(),last.skillLoads(),last.agent())).toList();
+                            last.toolCalls(),last.skillLoads(),last.agent(),
+                            last.events()==null ? List.of() : last.events().stream().map(RuntimeTrace.Event::settled).toList())).toList();
         }
         if (status.equals("WAITING")) {
             turn.waitingNode = trace.getLast().id();

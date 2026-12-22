@@ -15,6 +15,10 @@ function settings(data?:Options) {
 }
 export type Kind = typeof kinds[number]
 export type ToolRef = {serverId:string; name:string}
+export type CallEvent = {
+  kind:'MODEL'|'MCP'|'SKILL'; name:string; status:'RUNNING'|'FAILED'|'SUCCEEDED'; elapsedMs:number
+  arguments?:string|null; result?:string|null; inputTokens?:number|null; outputTokens?:number|null
+}
 export type ToolCall = {server:string; tool:string; status:string; elapsedMs:number}
 export type Data = { kind: Kind; config?: Options; label: string; value: string; agentId?:string; modelId?: string; mcpTools?:ToolRef[]; skillIds?:string[] }
 export type Card = Node<Data, 'card'>
@@ -30,7 +34,7 @@ export type Result = {
   elapsedMs: number
   mode: string
   output: string
-  steps: { id: string; label: string; type: Kind; input:string; agent?:string|null; model?:string|null; toolCalls?:ToolCall[]|null; skillLoads?:{name:string;version:number;path:string;status:string}[]|null; status:"RUNNING"|"SUCCEEDED"|"FAILED"|"WAITING"; output: string; branch: string; elapsedMs: number }[]
+  steps: { id: string; label: string; type: Kind; input:string; agent?:string|null; model?:string|null; events?:CallEvent[]|null; toolCalls?:ToolCall[]|null; skillLoads?:{name:string;version:number;path:string;status:string}[]|null; status:"RUNNING"|"SUCCEEDED"|"FAILED"|"WAITING"; output: string; branch: string; elapsedMs: number }[]
 }
 
 export function connection({ source, target, branch }: Link): Edge {

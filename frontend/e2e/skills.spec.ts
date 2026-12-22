@@ -107,7 +107,7 @@ test('import and edit skills, load only node grants and persist skill traces', a
     await button('保存并发送').click()
     await expect(page.locator('.answer')).toContainText('step-two',{timeout:18000})
     await page.reload()
-    await expect(page.locator('.log')).toContainText('Skill · '+a+' v2 / SKILL.md · 已加载')
+    await expect(page.locator('.log .timeline .SKILL.SUCCEEDED')).toContainText('Skill · '+a+' v2 / SKILL.md · 已加载')
     await button('流程设计').click()
     await button('Skill 管理').click()
     await row(a).getByText('删除').click()

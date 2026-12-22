@@ -79,6 +79,8 @@ export const chats = (page:number) => request<Page<Chat>>(`chats?page=${page}`)
 export const chatHistory = (id:string,before?:number) =>
   request<{chat:Chat; messages:Message[]; hasEarlier:boolean}>(`chats/${id}` + (before ? '?before='+before : ''))
 export const trace = (id:string,turn:string) => request<Trace>(`chats/${id}/turns/${turn}`)
+export type StreamFrame = {message:Message|null; steps:Trace['steps']}
+export const turnEvents = (id:string,turn:string) => new EventSource(`/api/chats/${id}/turns/${turn}/events`)
 export const startChat = (workflowId:string,revision:number,input:string) =>
   request<Accepted>('chats',{workflowId,revision,input})
 export const startAgentChat = (agentId:string,input:string) =>

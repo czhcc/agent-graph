@@ -21,7 +21,13 @@ import static com.czhcc.agentgraph.app.NodeActions.*;
 final class GraphEngine {
     record Step(String id, String label, Type type, String input, String output,
                 String branch, long elapsedMs, String status, String model, List<McpTools.Call> toolCalls,
-                List<SkillSession.Load> skillLoads, String agent) {}
+                List<SkillSession.Load> skillLoads, String agent, List<RuntimeTrace.Event> events) {}
+
+    interface Observer extends Consumer<Step> {
+        default boolean streaming() { return false; }
+        default void live(Step step) {}
+    }
+
     record Result(String runId, String mode, String output, List<Step> steps, long elapsedMs) {
         boolean waiting() { return steps.getLast().status().equals("WAITING"); }
     }
@@ -79,12 +85,12 @@ final class GraphEngine {
         return run(flow,input,UUID.randomUUID().toString(),List.of(),step -> {});
     }
 
-    Result run(Workflow flow,String input,String id,List<AgentNode.Exchange> history,Consumer<Step> observer) {
+    Result run(Workflow flow,String input,String id,List<AgentNode.Exchange> history,Observer observer) {
         return run(flow,input,id,history,null,observer,null);
     }
 
     Result run(Workflow flow,String input,String id,List<AgentNode.Exchange> history,
-               AgentNode.Bindings bindings,Consumer<Step> observer,Resume resume) {
+               AgentNode.Bindings bindings,Observer observer,Resume resume) {
         require(input!=null && !input.isBlank() && input.length()<=8000,"输入须为 1 至 8000 个字符");
         var execution = new Execution(id,history,observer,resume);
         var def = prepare(flow,bindings,0,new AtomicInteger());
@@ -99,26 +105,28 @@ final class GraphEngine {
 
     // Direct chat executes one ReAct agent without compiling or saving a workflow.
     Result runAgent(AgentNode.Direct direct, String input, String id, List<AgentNode.Exchange> history,
-                    Consumer<Step> observer) {
+                    Observer observer) {
         var selected = direct.selection();
         var calls = new CopyOnWriteArrayList<McpTools.Call>();
         var loads = new CopyOnWriteArrayList<SkillSession.Load>();
         var model = selected.model().label();
         long started = System.nanoTime();
-        observer.accept(new Step("agent", direct.name(), Type.AGENT, input, "", "", 0, "RUNNING",
-                model, List.of(), List.of(), selected.agentLabel()));
+        var initial = new Step("agent", direct.name(), Type.AGENT, input, "", "", 0, "RUNNING",
+                model, List.of(), List.of(), selected.agentLabel(), List.of());
+        observer.accept(initial);
+        var trace = new RuntimeTrace(initial, observer);
         String answer;
         try {
-            answer = agent.execute(selected.model().model(), selected.prompt(), input, id, history,
-                    selected.grants(), calls, selected.skills(), loads);
+            answer = agent.execute(trace.observe(selected.model().model()), selected.prompt(), input, id, history,
+                    selected.grants(), calls, selected.skills(), loads, trace);
             Variables.limit(answer.length());
         } catch (RuntimeException ex) {
             observer.accept(new Step("agent", direct.name(), Type.AGENT, input, "", "", elapsed(started),
-                    "FAILED", model, List.copyOf(calls), List.copyOf(loads), selected.agentLabel()));
+                    "FAILED", model, List.copyOf(calls), List.copyOf(loads), selected.agentLabel(), trace.finish()));
             throw new ExecutionFailure("agent", ex);
         }
         var step = new Step("agent", direct.name(), Type.AGENT, input, answer, "", elapsed(started),
-                "SUCCEEDED", model, List.copyOf(calls), List.copyOf(loads), selected.agentLabel());
+                "SUCCEEDED", model, List.copyOf(calls), List.copyOf(loads), selected.agentLabel(), trace.finish());
         return new Result(id, direct.mode(), answer, List.of(step), step.elapsedMs());
     }
 
@@ -127,13 +135,13 @@ final class GraphEngine {
         final long started = System.nanoTime();
         final String id;
         final List<AgentNode.Exchange> history;
-        final Consumer<Step> observer;
+        final Observer observer;
         final Resume resume;
         final Map<String,Step> steps = new LinkedHashMap<>();
         final AtomicInteger budget = new AtomicInteger(256);
         volatile String failure;
 
-        Execution(String id,List<AgentNode.Exchange> history,Consumer<Step> observer,Resume resume) {
+        Execution(String id,List<AgentNode.Exchange> history,Observer observer,Resume resume) {
             this.id=id;
             this.history=history;
             this.observer=observer;
@@ -255,13 +263,20 @@ final class GraphEngine {
             String agentLabel = selection==null ? null : selection.agentLabel();
             var loads = new CopyOnWriteArrayList<SkillSession.Load>();
             var calls = new CopyOnWriteArrayList<McpTools.Call>();
+            RuntimeTrace trace = null;
             String input = text;
             long before = System.nanoTime();
             try {
                 if (exec.budget.decrementAndGet()<0) throw new Variables.Problem("节点执行次数超过 256");
                 if (!node.option("input").isEmpty()) input = vars.render(node.option("input"),text);
                 Variables.limit(input.length());
-                exec.record(new Step(key,node.label(),node.type(),input,"","",0,"RUNNING",model,List.of(),List.of(),agentLabel));
+                var initial = new Step(key,node.label(),node.type(),input,"","",0,"RUNNING",model,List.of(),List.of(),agentLabel,List.of());
+                exec.record(initial);
+                trace = new RuntimeTrace(initial, exec.observer);
+                if (selection != null && selection.model() != null && exec.observer.streaming()) {
+                    var traced = new ModelCatalog.Selection(model, trace.observe(selection.model().model()));
+                    selection = new AgentNode.Selection(agentLabel, selection.prompt(), traced, selection.grants(), selection.skills());
+                }
                 String value = node.text();
                 String branch = "";
                 String output = input;
@@ -271,7 +286,7 @@ final class GraphEngine {
                     case TEMPLATE, OUTPUT -> output = vars.render(value,input);
                     case AGENT -> output = agent.execute(selection.model().model(),node.agentId()==null ?
                             vars.render(selection.prompt(),input) : selection.prompt(),input,exec.id+"-"+key,exec.history,
-                            selection.grants(),calls,selection.skills(),loads);
+                            selection.grants(),calls,selection.skills(),loads,trace);
                     case LLM -> output = agent.complete(selection.model().model(),vars.render(value,input),input);
                     case CLASSIFY -> {
                         output = classify(agent,selection,node,input);
@@ -290,7 +305,7 @@ final class GraphEngine {
                                 String.join(separator(node),parts);
                     }
                     case LIST -> output = list(node,input);
-                    case MCP -> output = mcp(selection.grants().getFirst(),vars.render(value,input,Map.of(),true),calls);
+                    case MCP -> output = mcp(selection.grants().getFirst(),vars.render(value,input,Map.of(),true),calls,trace);
                     case HTTP -> {
                         String payload = value.isBlank() ? ("GET".equals(node.option("method")) ? "" : input)
                                 : vars.render(value,input,Map.of(),true);
@@ -309,14 +324,14 @@ final class GraphEngine {
                 }
                 Variables.limit(output.length());
                 var step = new Step(key,node.label(),node.type(),input,output,branch,elapsed(before),status,model,
-                        List.copyOf(calls),List.copyOf(loads),agentLabel);
+                        List.copyOf(calls),List.copyOf(loads),agentLabel,trace.finish());
                 vars.publish(node,step);
                 exec.record(step);
                 return step;
             } catch (RuntimeException ex) {
                 if (exec.failure==null) exec.failure=key + (ex instanceof Variables.Problem ? "，"+ex.getMessage() : "");
                 exec.record(new Step(key,node.label(),node.type(),input,"","",elapsed(before),"FAILED",model,
-                        List.copyOf(calls),List.copyOf(loads),agentLabel));
+                        List.copyOf(calls),List.copyOf(loads),agentLabel,trace==null ? List.of() : trace.finish()));
                 throw ex;
             }
         }

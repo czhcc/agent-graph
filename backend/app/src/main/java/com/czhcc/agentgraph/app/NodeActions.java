@@ -169,13 +169,16 @@ final class NodeActions {
         return text(result);
     }
 
-    static String mcp(McpCatalog.Grant grant, String args, List<McpTools.Call> log) {
+    static String mcp(McpCatalog.Grant grant, String args, List<McpTools.Call> log, RuntimeTrace trace) {
         var params = JSON.readValue(args, new tools.jackson.core.type.TypeReference<Map<String,Object>>(){});
         var name = grant.tool().name();
         long start = System.nanoTime();
         String status = "FAILED";
+        var call = trace.start("MCP", grant.access().server().name()+" / "+name, RuntimeTrace.preview(params, grant));
+        String preview = "调用失败，请检查服务状态、参数或认证配置";
         try (var client = McpConnection.open(grant.access())) {
             var result = client.callTool(new McpSchema.CallToolRequest(name,params));
+            preview = RuntimeTrace.result(result, grant);
             if (Boolean.TRUE.equals(result.isError())) throw new Problem("MCP 工具返回错误");
             String output = result.structuredContent()!=null ? text(result.structuredContent()) :
                     result.content().stream().filter(McpSchema.TextContent.class::isInstance)
@@ -183,6 +186,7 @@ final class NodeActions {
             status = "SUCCEEDED";
             return output;
         } finally {
+            call.end("SUCCEEDED".equals(status), preview);
             log.add(new McpTools.Call(grant.access().server().name(),name,status,Duration.ofNanos(System.nanoTime()-start).toMillis()));
         }
     }

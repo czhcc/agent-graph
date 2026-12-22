@@ -3,6 +3,8 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowUp, Bot, ChevronLeft, ChevronRight, CircleCheck, CircleX, Clock3, FileClock,
   ListTree, LoaderCircle, MessagesSquare, PanelLeft, Plus, Workflow as Graph, X } from '@lucide/vue'
 import * as api from './api'
+import MarkdownText from './MarkdownText.vue'
+import CallTimeline from './CallTimeline.vue'
 import { catalog } from './nodes'
 import { externalAccess, accessNotice, grantNotice, type Workflow } from './workflow'
 
@@ -82,16 +84,24 @@ watch(target, async (key,prev,cleanup) => {
     if (!stale) pinned.value = data.workflow
   } catch (e) { if (!stale) error.value = (e as Error).message }
 })
-let poll:number | undefined
+const live = ref<api.Trace>()
+const generating = computed(()=>live.value?.steps.filter(step=>step.status==='RUNNING' &&
+  (step.type==='AGENT'||step.type==='LLM') && step.output) ?? [])
+let source:EventSource|undefined
+let retry:number|undefined
+let disposed = false
 let epoch = 0
 let inspecting = 0
 
 function stop() {
-  window.clearTimeout(poll)
+  window.clearTimeout(retry)
+  source?.close()
+  source=undefined
+  live.value=undefined
   epoch++
   inspecting++
 }
-onUnmounted(stop)
+onUnmounted(()=>{ disposed=true; stop() })
 async function task(fn:()=>Promise<void>) {
   if (pending.value) return
   pending.value = true
@@ -130,25 +140,60 @@ function fresh() {
   mobileClose()
   nextTick(() => composer.value?.focus())
 }
-async function refresh(id:string, turn:string, generation:number) {
-  try {
-    const data = await api.trace(id,turn)
-    if (generation !== epoch) return
-    const row = messages.value.find(m => m.id === turn)
-    if (row) Object.assign(row,data.message)
-    if (messages.value.at(-1)?.id===turn) gate.value=data.message.status==='WAITING' ? data.steps.at(-1) : undefined
-    if (!trace.value || trace.value.message.id === turn) trace.value = data
-    if (data.message.status !== 'RUNNING') {
-      await bottom()
+function applyTrace(data:api.Trace) {
+  const row = messages.value.find(m => m.id===data.message.id)
+  if (!row) return
+  const el = scroller.value
+  const follow = !el || el.scrollHeight-el.scrollTop-el.clientHeight < 90
+  Object.assign(row,data.message)
+  if (row===messages.value.at(-1)) gate.value=row.status==='WAITING' ? data.steps.at(-1) : undefined
+  if (!trace.value || trace.value.message.id===row.id) trace.value=data
+  live.value=row.status==='RUNNING' ? data : undefined
+  if (follow) void bottom()
+}
+
+// Frames replace only changed nodes. The terminal frame always carries the entire saved turn.
+// Reopening a stream never repeats the POST or re-executes a tool.
+function followTurn(id:string, message:api.Message, generation:number) {
+  if (disposed || generation!==epoch) return
+  const events=api.turnEvents(id,message.id)
+  source=events
+  const steps=new Map<string,api.Trace['steps'][number]>()
+  const reconnect=()=>{
+    events.close()
+    if (source!==events || generation!==epoch) return
+    source=undefined
+    retry=window.setTimeout(async()=>{
+      if (generation!==epoch) return
+      try {
+        const data=await api.trace(id,message.id)
+        if (generation!==epoch) return
+        if (data.message.status==='RUNNING') followTurn(id,data.message,generation)
+        else applyTrace(data)
+      } catch(e) {
+        if (generation===epoch) error.value=(e as Error).message
+      }
+    },900)
+  }
+  events.onerror=reconnect
+  events.addEventListener('turn',event=>{
+    if (generation!==epoch || source!==events) return
+    let frame:api.StreamFrame
+    try { frame=JSON.parse(event.data) } catch { reconnect(); return }
+    if (frame.message) {
+      events.close()
+      source=undefined
+      applyTrace({message:frame.message,steps:frame.steps})
+      if (frame.message.status==='RUNNING') retry=window.setTimeout(()=>followTurn(id,message,generation),1200)
       return
     }
-  } catch (e) {
-    if (generation !== epoch) return
-    error.value = (e as Error).message
-    return
-  }
-  poll = window.setTimeout(() => refresh(id,turn,generation), 650)
+    for (const step of frame.steps) steps.set(step.id,step)
+    const snapshot=[...steps.values()]
+    const intermediate=snapshot.filter(s=>s.type==='OUTPUT'&&s.status==='SUCCEEDED').map(s=>s.output).join('\n')
+    applyTrace({message:{...message,intermediate},steps:snapshot})
+  })
 }
+
 async function open(id:string, preserveInput=false) {
   const draft = preserveInput ? input.value : ''
   const data = await api.chatHistory(id)
@@ -162,7 +207,8 @@ async function open(id:string, preserveInput=false) {
   earlier.value = data.hasEarlier
   await bottom()
   const last = data.messages.at(-1)
-  if (last) await refresh(id,last.id,epoch)
+  if (last?.status==='RUNNING') followTurn(id,last,epoch)
+  else if (last) applyTrace(await api.trace(id,last.id))
 }
 async function older() {
   const data = await api.chatHistory(chat.value!.id,messages.value[0].turnNumber)
@@ -177,6 +223,10 @@ async function inspect(message:api.Message) {
   inspector.value = true
   if (window.innerWidth <= 900) sidebar.value = false
   try {
+    if (live.value?.message.id===message.id) {
+      trace.value=live.value
+      return
+    }
     const data = await api.trace(chat.value!.id,message.id)
     if (serial === inspecting) trace.value = data
   } catch (e) { if (serial === inspecting) error.value = (e as Error).message }
@@ -206,7 +256,7 @@ async function resume(reply:string) {
   input.value=''
   trace.value=undefined
   Object.assign(last,result.message)
-  await refresh(chat.value.id,last.id,epoch)
+  followTurn(chat.value.id,last,epoch)
 }
 async function send() {
   const text = input.value.trim()
@@ -232,7 +282,7 @@ async function send() {
   input.value = ''
   trace.value = {message:result.message,steps:[]}
   await bottom()
-  void refresh(result.chat.id,result.message.id,epoch)
+  followTurn(result.chat.id,result.message,epoch)
   await loadList(0)
 }
 function keydown(event:KeyboardEvent) {
@@ -328,15 +378,25 @@ onMounted(() => task(async () => {
         </div>
         <button class="older" v-if="earlier" @click="task(older)" :disabled="pending">查看更早的消息</button>
         <article v-for="m in messages" :key="m.id">
-          <div class="question">{{m.question}}</div>
+          <MarkdownText class="question" :text="m.question"/>
           <div class="assistant">
             <span class="avatar"><Bot/></span>
             <div>
               <h3>{{direct?'智能体回复':'工作流回复'}} <small>{{date(m.createdAt)}}</small></h3>
-              <div class="intermediate" v-if="m.intermediate&&m.intermediate!==m.answer">{{m.intermediate}}</div>
-            <div class="answer" :class="{failed:m.status==='FAILED'}">{{m.answer||(direct?'智能体回复中…':'工作流执行中…')}}</div>
+              <MarkdownText class="intermediate" v-if="m.intermediate&&m.intermediate!==m.answer" :text="m.intermediate"/>
+              <div v-if="m.status==='RUNNING'" class="answer streaming" aria-busy="true">
+                <template v-if="generating.length">
+                  <div v-for="step in generating" :key="step.id">
+                    <small v-if="!direct" class="draft-node">{{step.label}} · 生成中</small>
+                    <MarkdownText :text="step.output"/>
+                  </div>
+                </template>
+                <span v-else>{{direct?'智能体回复中…':'工作流执行中…'}}</span>
+              </div>
+              <div v-else-if="m.status==='FAILED'" class="answer failed">{{m.answer}}</div>
+              <MarkdownText v-else class="answer" :text="m.answer"/>
               <button class="inspect" :class="{active:trace?.message.id===m.id&&inspector}" @click="inspect(m)">
-                <ListTree/>第 {{m.turnNumber}} 轮 · {{status[m.status]}} · {{m.elapsedMs}} ms <ChevronRight/>
+                <ListTree/>第 {{m.turnNumber}} 轮 · {{status[m.status]}}<template v-if="m.status!=='RUNNING'"> · {{m.elapsedMs}} ms</template> <ChevronRight/>
               </button>
             </div>
           </div>
@@ -366,11 +426,11 @@ onMounted(() => task(async () => {
     <aside class="debug" v-if="inspector">
       <div class="top"><ListTree/><h2>{{direct?'智能体调试':'节点调试'}}</h2><button aria-label="关闭调试" @click="inspector=false"><X/></button></div>
       <div v-if="trace" class="log">
-        <h3>第 {{trace.message.turnNumber}} 轮 · {{status[trace.message.status]}}<small><Clock3/> {{trace.message.elapsedMs}} ms</small></h3>
+        <h3>第 {{trace.message.turnNumber}} 轮 · {{status[trace.message.status]}}<small v-if="trace.message.status!=='RUNNING'"><Clock3/> {{trace.message.elapsedMs}} ms</small></h3>
         <p>{{direct?'智能体':'V'+version}} · {{trace.message.mode}} · 历史上下文 {{trace.message.contextSize}} 轮</p>
         <p class="mono">Run ID · {{trace.message.id}}</p>
         <p class="failed" v-if="trace.message.status==='FAILED'">{{trace.message.answer}}</p>
-        <details v-for="step in trace.steps" :key="trace.message.id+step.id" :class="step.type" :open="direct || step.status==='FAILED'">
+        <details v-for="step in trace.steps" :key="trace.message.id+step.id" :class="step.type" :open="direct || step.status==='FAILED' || !!step.events?.length">
           <summary>
             <CircleCheck v-if="step.status==='SUCCEEDED'"/><CircleX v-else-if="step.status==='FAILED'" class="failed"/><LoaderCircle v-else/>
             <b>{{step.label}}</b><small>{{step.status==='RUNNING'?'执行中':step.elapsedMs+' ms'}}</small>
@@ -379,13 +439,16 @@ onMounted(() => task(async () => {
             <p>{{catalog[step.type].title}} · {{step.id}} · {{status[step.status]}}</p>
             <p v-if="step.agent">智能体 · {{step.agent}}</p>
             <p v-if="step.model">模型 · {{step.model}}</p>
-            <p v-for="(load,i) in step.skillLoads" :key="'skill-'+i">Skill · {{load.name}} v{{load.version+1}} / {{load.path}} · {{load.status==='SUCCEEDED'?'已加载':'失败'}}</p>
-            <p v-for="(call,i) in step.toolCalls" :key="i" :class="{failed:call.status==='FAILED'}">
-              MCP · {{call.server}} / {{call.tool}} · {{call.status==='SUCCEEDED'?'成功':'失败'}} · {{call.elapsedMs}} ms
-            </p>
+            <CallTimeline v-if="step.events?.length" :events="step.events"/>
+            <template v-else>
+              <p v-for="(load,i) in step.skillLoads" :key="'skill-'+i">Skill · {{load.name}} v{{load.version+1}} / {{load.path}} · {{load.status==='SUCCEEDED'?'已加载':'失败'}}</p>
+              <p v-for="(call,i) in step.toolCalls" :key="i" :class="{failed:call.status==='FAILED'}">
+                MCP · {{call.server}} / {{call.tool}} · {{call.status==='SUCCEEDED'?'成功':'失败'}} · {{call.elapsedMs}} ms
+              </p>
+            </template>
             <h4 v-if="step.branch">分支 · {{step.type==='APPROVAL'?(step.branch==='yes'?'通过':'驳回'):step.branch==='yes'?'是':'否'}} ({{step.branch}})</h4>
             <h4>输入</h4><pre>{{step.input}}</pre>
-            <template v-if="step.status==='SUCCEEDED'"><h4>输出</h4><pre>{{step.output}}</pre></template>
+            <template v-if="step.status==='SUCCEEDED' || (step.status==='RUNNING' && step.output)"><h4>输出</h4><pre>{{step.output}}</pre></template>
           </div>
         </details>
         <p v-if="!direct&&trace.steps.length">点击节点查看输入、输出与分支。</p>
@@ -396,7 +459,7 @@ onMounted(() => task(async () => {
 </template>
 
 <style scoped>
-.intermediate { white-space:pre-wrap; overflow-wrap:anywhere; padding:10px; margin-top:8px; background:#f3f7fa; border-radius:8px }
+.intermediate { overflow-wrap:anywhere; padding:10px; margin-top:8px; background:#f3f7fa; border-radius:8px }
 .decisions { justify-content:center; padding:12px }
 
 .room { position:relative; display:flex; min-height:0; height:100dvh; background:white; overflow:hidden; border:0 }
@@ -453,7 +516,7 @@ onMounted(() => task(async () => {
 .older { margin:auto; color:var(--teal) }
 article,.write { max-width:820px; margin:auto }
 article { padding:12px 0 }
-.question,.answer,pre { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.8 }
+pre { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.8 }
 .question { background:#e2f5f0; padding:11px 16px; border-radius:15px 15px 3px 15px; width:fit-content; max-width:86%; margin-left:auto; color:#123e39 }
 .assistant { align-items:flex-start; gap:12px; margin:22px 0 4px }
 .assistant>div { min-width:0 }
@@ -461,7 +524,12 @@ article { padding:12px 0 }
 .avatar svg { width:20px }
 .assistant h3 { padding-top:5px }
 .assistant small { margin-left:4px }
-.answer { margin:8px 0 12px; font-size:15px }
+.answer { margin:8px 0 12px; font-size:15px; overflow-wrap:anywhere }
+.streaming>span { color:var(--muted); font-size:13px }
+.draft-node { display:block; margin:0 0 6px; color:var(--teal) }
+.streaming::after { content:''; display:inline-block; width:7px; height:12px; background:var(--teal); border-radius:2px; animation:pulse 1s infinite alternate }
+@keyframes pulse { to { opacity:.2 } }
+@media(prefers-reduced-motion:reduce) { .streaming::after { animation:none } }
 .inspect { font-size:12px; padding:6px 10px; color:#526883; border:1px solid var(--line); gap:5px }
 .inspect.active { color:var(--teal); border-color:#c9eae2 }
 .write { padding:12px 22px 24px; width:100% }
@@ -472,8 +540,8 @@ textarea { width:100%; border:none; outline:none; resize:vertical; max-height:22
 .bar button { padding:8px 14px }
 [role=alert],.failed { color:#b7394b }
 [role=alert] { margin-bottom:8px; display:flex; align-items:center; justify-content:space-between }
-.debug { width:clamp(310px,26vw,400px); flex:none; border-left:1px solid var(--line) }
-.debug .top { gap:10px; padding-left:20px }
+.debug { width:clamp(310px,27vw,440px); flex:none; border-left:1px solid var(--line) }
+.debug .top { position:sticky; top:0; z-index:1; background:white; gap:10px; padding-left:20px }
 .debug .top>svg,.empty svg { color:var(--teal); width:19px }
 .log { padding:22px 18px }
 .log small svg { width:13px; height:13px }

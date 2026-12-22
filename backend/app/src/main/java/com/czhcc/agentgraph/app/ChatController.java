@@ -6,8 +6,10 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 
 import java.security.Principal;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.concurrent.ConcurrentHashMap;
+import org.springframework.http.MediaType;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import jakarta.servlet.http.HttpServletResponse;
 import java.util.UUID;
 
 @RestController
@@ -20,6 +22,7 @@ class ChatController {
     private final ChatStore store;
     private final GraphEngine engine;
     private final TaskExecutor executor;
+    private final ConcurrentHashMap<UUID, ChatStream> streams = new ConcurrentHashMap<>();
 
     ChatController(ChatStore store, GraphEngine engine, @Qualifier("applicationTaskExecutor") TaskExecutor executor) {
         this.store = store;
@@ -40,6 +43,27 @@ class ChatController {
     @GetMapping("/{id}/turns/{turnId}")
     ChatStore.Detail detail(Principal user, @PathVariable UUID id, @PathVariable UUID turnId) {
         return store.detail(user.getName(), id, turnId);
+    }
+
+    @GetMapping(value = "/{id}/turns/{turnId}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    SseEmitter events(Principal user, @PathVariable UUID id, @PathVariable UUID turnId,
+                      HttpServletResponse response) throws java.io.IOException {
+        // Authorize both IDs before subscribing. Capture the channel before the DB read
+        // so a concurrent completion is available either in the channel or on disk.
+        var stream = streams.get(turnId);
+        var detail = store.detail(user.getName(), id, turnId);
+        response.setHeader("Cache-Control", "no-store");
+        response.setHeader("X-Accel-Buffering", "no");
+        var emitter = new SseEmitter(180000L);
+        if (stream == null || !"RUNNING".equals(detail.message().status())) {
+            emitter.send(SseEmitter.event().name("turn").data(detail));
+            emitter.complete();
+        } else {
+            Thread worker = Thread.ofVirtual().unstarted(() -> stream.follow(emitter));
+            emitter.onCompletion(worker::interrupt);
+            worker.start();
+        }
+        return emitter;
     }
 
     @PostMapping
@@ -63,25 +87,25 @@ class ChatController {
     }
 
     private Accepted submit(ChatStore.Job job) {
-        // The message has committed before the worker starts, so polling and refresh are safe.
-        executor.execute(() -> execute(job));
+        var stream = new ChatStream(store, job);
+        streams.put(job.message().id(), stream);
+        executor.execute(() -> execute(job, stream));
         return new Accepted(job.chat(), job.message());
     }
 
-    private void execute(ChatStore.Job job) {
-        var trace = new LinkedHashMap<String,GraphEngine.Step>();
-        if (job.resume()!=null) for (var s : job.resume().trace()) trace.put(s.id(),s);
+    private void execute(ChatStore.Job job, ChatStream stream) {
         var id = job.message().id();
+        ChatStore.Detail terminal = null;
         try {
-            var result = job.task().run(engine, step -> {
-                trace.put(step.id(),step);
-                store.progress(id,new ArrayList<>(trace.values()),"","RUNNING");
-            });
-            store.progress(id,result.steps(),result.output(),result.waiting() ? "WAITING" : "SUCCEEDED");
+            var result = job.task().run(engine, stream);
+            terminal = store.progress(id, result.steps(), result.output(), result.waiting() ? "WAITING" : "SUCCEEDED");
         } catch (GraphEngine.ExecutionFailure error) {
-            store.progress(id, new ArrayList<>(trace.values()), error.getMessage(), "FAILED");
+            terminal = store.progress(id, stream.snapshot(), error.getMessage(), "FAILED");
         } catch (RuntimeException error) {
-            store.progress(id, new ArrayList<>(trace.values()), "执行失败，请检查对话配置。", "FAILED");
+            terminal = store.progress(id, stream.snapshot(), "执行失败，请检查对话配置。", "FAILED");
+        } finally {
+            stream.close(terminal);
+            streams.remove(id, stream);
         }
     }
 }

@@ -21,9 +21,11 @@ final class McpTools implements AutoCloseable {
 
     private final Map<UUID, McpSyncClient> clients = new ConcurrentHashMap<>();
     private final List<Call> log;
+    private final RuntimeTrace trace;
     private final Toolkit toolkit = new Toolkit();
 
-    McpTools(List<McpCatalog.Grant> grants, List<Call> log, boolean hasSkills) {
+    McpTools(List<McpCatalog.Grant> grants, List<Call> log, boolean hasSkills, RuntimeTrace trace) {
+        this.trace = trace;
         this.log = log;
         var names = new HashMap<String, Integer>();
         for (var grant : grants) names.merge(grant.tool().name(), 1, Integer::sum);
@@ -69,9 +71,12 @@ final class McpTools implements AutoCloseable {
             var name = grant.tool().name();
             long start = System.nanoTime();
             String status = "FAILED";
+            var call = trace.start("MCP", server.name()+" / "+name, RuntimeTrace.preview(args, grant));
+            String preview = "调用失败，请检查服务状态、参数或认证配置";
             try {
                 var client = clients.computeIfAbsent(server.id(), id -> McpConnection.open(grant.access()));
                 var result = client.callTool(new McpSchema.CallToolRequest(name, args == null ? Map.of() : args));
+                preview = RuntimeTrace.result(result, grant);
                 if (Boolean.TRUE.equals(result.isError())) return ToolResultBlock.error("MCP 工具返回错误");
                 // Some servers only populate structuredContent. AgentScope 2.0.5 reads the content blocks.
                 var output = result.structuredContent() != null && (result.content() == null || result.content().isEmpty())
@@ -82,6 +87,7 @@ final class McpTools implements AutoCloseable {
             } catch (RuntimeException | IOException ex) {
                 return ToolResultBlock.error("MCP 工具调用失败，请检查服务状态、参数或认证配置");
             } finally {
+                call.end("SUCCEEDED".equals(status), preview);
                 log.add(new Call(server.name(), name, status, Duration.ofNanos(System.nanoTime() - start).toMillis()));
             }
         }
