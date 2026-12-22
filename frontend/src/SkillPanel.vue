@@ -3,6 +3,9 @@ import { computed, onMounted, ref } from 'vue'
 import { BookOpen, Pencil, Plus, Power, Trash2, Upload } from '@lucide/vue'
 import ResourcePanel from './ResourcePanel.vue'
 import * as api from './api'
+import { useConfirmation } from './confirmation'
+
+const ask = useConfirmation()
 
 const props = defineProps<{popup?:boolean;skills:api.Skill[]}>()
 const emit = defineEmits<{close:[]; updated:[skills:api.Skill[]]}>()
@@ -48,8 +51,12 @@ function start(skill?:api.Skill) {
     initial.value=JSON.stringify(draft.value)
   })
 }
-function leave() {
-  if (busy.value || (draft.value && JSON.stringify(draft.value)!==initial.value && !window.confirm('放弃尚未保存的修改？'))) return
+async function leave() {
+  if (busy.value) return
+  if (draft.value && JSON.stringify(draft.value)!==initial.value && !await ask({
+    title:'放弃修改？', action:'放弃修改', danger:true,
+    message:'关闭编辑后，尚未保存的修改将丢失。'
+  })) return
   clear()
   draft.value=undefined
 }
@@ -76,13 +83,19 @@ function loadFiles() {
     await reload()
   })
 }
-function toggle(s:api.Skill) {
-  if (s.enabled && !window.confirm('停用后，引用此 Skill 的流程将无法运行。确认停用？')) return
+async function toggle(s:api.Skill) {
+  if (s.enabled && !await ask({
+    title:'停用 Skill？', action:'确认停用', danger:true,
+    message:'停用「'+s.name+'」后，引用它的工作流将无法运行。'
+  })) return
   perform(async ()=>{await api.enableSkill(s); await reload()})
 }
-function remove(s:api.Skill) {
-  if (window.confirm('确认删除「'+s.name+'」及其参考文件？'))
-    perform(async ()=>{await api.deleteSkill(s); await reload()})
+async function remove(s:api.Skill) {
+  if (!await ask({
+    title:'删除 Skill？', action:'确认删除', danger:true,
+    message:'将永久删除「'+s.name+'」及其参考文件。'
+  })) return
+  perform(async ()=>{await api.deleteSkill(s); await reload()})
 }
 onMounted(()=>{perform(reload)})
 </script>

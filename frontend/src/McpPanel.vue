@@ -3,6 +3,9 @@ import { computed, onMounted, ref } from 'vue'
 import { Pencil, Plug, Plus, Power, RefreshCw, Trash2 } from '@lucide/vue'
 import ResourcePanel from './ResourcePanel.vue'
 import * as api from './api'
+import { useConfirmation } from './confirmation'
+
+const ask = useConfirmation()
 
 const props=defineProps<{popup?:boolean;servers:api.McpServer[]}>()
 const emit = defineEmits<{close:[];updated:[servers:api.McpServer[]]}>()
@@ -56,13 +59,19 @@ async function save(data:api.McpEdit,id?:string) {
   await reload()
   if (saved.enabled && !saved.refreshedAt) await discover(saved)
 }
-function toggle(item:api.McpServer) {
-  if (item.enabled && !window.confirm('停用后，引用该服务的工作流将无法运行。确认停用？')) return
+async function toggle(item:api.McpServer) {
+  if (item.enabled && !await ask({
+    title:'停用 MCP 服务？', action:'确认停用', danger:true,
+    message:'停用「'+item.name+'」后，引用它的工作流将无法运行。'
+  })) return
   perform(()=>save({...draft(item),enabled:!item.enabled},item.id))
 }
-function remove(item:api.McpServer) {
-  if (window.confirm('确认删除「'+item.name+'」和已保存的凭证？'))
-    perform(async () => {await api.deleteMcp(item);await reload()})
+async function remove(item:api.McpServer) {
+  if (!await ask({
+    title:'删除 MCP 服务？', action:'确认删除', danger:true,
+    message:'将永久删除「'+item.name+'」及其已保存的凭证。'
+  })) return
+  perform(async () => {await api.deleteMcp(item);await reload()})
 }
 onMounted(() => {  perform(reload) })
 </script>

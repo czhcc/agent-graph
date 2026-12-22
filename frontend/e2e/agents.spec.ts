@@ -1,3 +1,4 @@
+import { choose } from './confirmation'
 import { test, expect } from '@playwright/test'
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
@@ -79,8 +80,6 @@ test('shared agents apply their own models, instructions and grants in runs and 
     await page.reload()
     const button=(name:string)=>page.getByRole('button',{name,exact:true})
     const row=(name:string)=>page.locator('.tiles article').filter({hasText:name})
-    const notices:string[]=[]
-    page.on('dialog',d=>{notices.push(d.message());return d.accept()})
     await button('智能体管理').click()
     await button('新建智能体').click()
     await page.getByLabel('智能体名称').fill(first)
@@ -99,6 +98,7 @@ test('shared agents apply their own models, instructions and grants in runs and 
     })),edges:[0,1,2].map(i=>({source:'n'+i,target:'n'+(i+1)}))}
     const file=page.locator('input[type=file]')
     await file.setInputFiles({name:'flow.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(flow))})
+    await choose(page,'确认替换')
     await page.locator('.card.AGENT').first().click()
     const id=await page.locator('#node-agent option').filter({hasText:first}).getAttribute('value')
     await page.locator('#node-agent').selectOption(id!)
@@ -118,8 +118,8 @@ test('shared agents apply their own models, instructions and grants in runs and 
     expect(raw).not.toMatch(/shared-private-prompt|discard-inline|summary-prompt|modelId|skillIds|mcpTools/)
     expect(JSON.parse(raw).nodes[1].agentId).toBe(id)
     await file.setInputFiles(path)
+    await choose(page,'确认替换')
     await page.reload()
-    notices.length = 0
     await button('运行').click()
     await expect(page.locator('.output')).toHaveText('summary-verified',{timeout:20000})
     expect(seen[0].model).toBe('analysis')
@@ -128,13 +128,12 @@ test('shared agents apply their own models, instructions and grants in runs and 
     expect(seen[1]).toMatchObject({model:'brief',tools:[]})
     expect(seen[1].prompt).toContain('summary-prompt')
     expect(seen[1].prompt).not.toContain(skill)
-    expect(notices).toHaveLength(0)
+    await expect(page.getByRole('alertdialog')).toHaveCount(0)
     await button('对话').click()
     await page.getByLabel('对话消息').fill('run')
-    notices.length = 0
     await button('保存并发送').click()
     await expect(page.locator('.answer')).toContainText('summary-verified',{timeout:20000})
-    expect(notices).toHaveLength(0)
+    await expect(page.getByRole('alertdialog')).toHaveCount(0)
     await page.reload()
     await expect(page.locator('.log')).toContainText('智能体 · '+first+' v1')
     await expect(page.locator('.log')).toContainText('智能体 · '+second+' v1')
@@ -145,6 +144,7 @@ test('shared agents apply their own models, instructions and grants in runs and 
     await button('保存智能体').click()
     await expect(row(first)).toContainText('v2')
     await row(first).getByText('删除').click()
+    await choose(page,'确认删除')
     await expect(page.getByRole('alert')).toContainText('仍引用')
     await button('返回画布').click()
     await button('运行').click()
@@ -155,12 +155,11 @@ test('shared agents apply their own models, instructions and grants in runs and 
     await button('智能体').click()
     await page.getByLabel('选择智能体',{exact:true}).selectOption(id!)
     await page.getByLabel('对话消息').fill('direct')
-    notices.length = 0
     await button('发送').click()
     await expect(page.locator('.answer')).toHaveText('verified',{timeout:20000})
     expect(seen.at(-1)?.prompt).toContain('prompt-v2')
     expect(calls).toHaveLength(4)
-    expect(notices).toHaveLength(0)
+    await expect(page.getByRole('alertdialog')).toHaveCount(0)
     await page.reload()
     await expect(page.locator('.log details')).toHaveCount(1)
     await expect(page.locator('.log')).toContainText(first+' v2')
@@ -176,10 +175,11 @@ test('shared agents apply their own models, instructions and grants in runs and 
     await button('发送').click()
     await expect(page.locator('.answer').nth(2)).toHaveText('verified',{timeout:20000})
     await expect(page.locator('.log')).toContainText('历史上下文 1 轮')
-    expect(notices).toHaveLength(0)
+    await expect(page.getByRole('alertdialog')).toHaveCount(0)
     expect(inputs.at(-1)).toEqual(['direct','retry'])
     await button('智能体管理').click()
     await row(first).getByText('停用',{exact:true}).click()
+    await choose(page,'确认停用')
     await expect(row(first)).toContainText('已停用')
     await button('返回画布').click()
     await button('校验').click()

@@ -1,3 +1,4 @@
+import { choose } from './confirmation'
 import { test, expect } from '@playwright/test'
 
 test('navigate the workspace, create a model inside an agent form and reuse it on a draft', async ({page})=>{
@@ -51,8 +52,40 @@ test('navigate the workspace, create a model inside an agent form and reuse it o
   await page.reload()
   await expect(page.locator('.welcome')).toContainText(model)
   await click('工作流库')
-  page.once('dialog',d=>d.dismiss())
   await click('新建工作流')
+  await choose(page,'取消')
   await click('返回画布')
   await expect(page.getByLabel('工作流名称')).toHaveValue(draft)
+})
+
+test('nested confirmation keeps the editor on Escape and closes it only on explicit discard',async({page})=>{
+  const native:string[]=[]
+  page.on('dialog',d=>{native.push(d.type());return d.dismiss()})
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  await page.goto('/')
+  await page.getByLabel('密码',{exact:true}).fill('123456')
+  await button('登录').click()
+  await button('智能体管理').click()
+  await button('新建智能体').click()
+  const field=page.getByLabel('智能体名称')
+  await field.fill('保留这份草稿')
+  await button('关闭编辑').click()
+  const confirm=page.getByRole('alertdialog',{name:'放弃修改？'})
+  await expect(confirm.getByRole('button',{name:'取消'})).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(confirm).toHaveCount(0)
+  await expect(button('关闭编辑')).toBeFocused()
+  await expect(field).toHaveValue('保留这份草稿')
+  await page.keyboard.press('Escape')
+  await choose(page,'关闭提示')
+  await expect(field).toHaveValue('保留这份草稿')
+  await button('关闭编辑').click()
+  await choose(page,'放弃修改')
+  await expect(field).toHaveCount(0)
+  await page.route('**/api/logout',route=>route.fulfill({status:500}))
+  await button('退出登录').click()
+  await expect(page.getByRole('alert')).toBeVisible()
+  await button('关闭错误提示').click()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect(native).toEqual([])
 })

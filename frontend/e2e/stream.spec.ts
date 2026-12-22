@@ -64,7 +64,6 @@ test('stream agent and workflow Markdown before completion, reconnect and replay
     const suffix=Date.now()
     const click=(name:string)=>page.getByRole('button',{name,exact:true}).click()
     await login(page)
-    page.on('dialog',d=>d.accept())
     const csrf=(await (await page.request.get('/api/session')).json()).csrf
     const post=async(path:string,data:object)=>{
       const response=await page.request.post('/api/'+path,{headers:{'X-CSRF-TOKEN':csrf},data})

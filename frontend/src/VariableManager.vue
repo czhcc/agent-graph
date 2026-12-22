@@ -4,6 +4,9 @@ import { Braces, Plus, X, Trash2, LockKeyhole, Pencil } from '@lucide/vue'
 import {variableTypes,type Workflow,type VariableType} from './workflow'
 import {useVariables} from './variableContext'
 import * as api from './api'
+import { useConfirmation } from './confirmation'
+
+const ask = useConfirmation()
 
 const props=defineProps<{flow:Workflow}>()
 const emit=defineEmits<{close:[]}>()
@@ -49,7 +52,10 @@ function inUse(name:string) {
 }
 async function remove(v:api.EnvironmentEntry){
   if(inUse(v.name)){error.value='当前画布仍在引用该变量，请先移除引用。';return}
-  if(!confirm('删除 '+prefix.value+v.name+'？'+(global.value?'其他工作流引用此变量时将无法运行。':'')))return
+  if (!await ask({
+    title:'删除'+tabs[scope.value].label+'？', action:'确认删除', danger:true,
+    message:'将删除变量「'+prefix.value+v.name+'」。'+(global.value?'其他引用此变量的工作流将无法运行。':'')
+  })) return
   busy.value=true
   try {
     if(global.value){

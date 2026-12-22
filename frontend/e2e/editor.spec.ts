@@ -1,10 +1,10 @@
+import { choose } from './confirmation'
 import { login } from './login'
 import { test, expect, type Locator } from '@playwright/test'
 
 test.beforeEach(async ({ page }) => {
   await login(page)
   await expect(page.locator('.vue-flow__edge')).toHaveCount(5)
-  page.on('dialog', dialog => dialog.accept())
 })
 
 test('run both branches, edit, reload, reconnect and round-trip JSON', async ({page}, info) => {
@@ -52,13 +52,16 @@ test('run both branches, edit, reload, reconnect and round-trip JSON', async ({p
   const path = info.outputPath('export.json')
   await (await download).saveAs(path)
   await button('恢复示例').click()
+  await choose(page,'确认替换')
   await expect(page.locator('.card.TEMPLATE')).toContainText('待排查')
   await page.locator('input[type=file]').setInputFiles(path)
+  await choose(page,'确认替换')
   await expect(page.locator('.card.TEMPLATE')).toContainText('新工单 {{input}}')
 })
 
 test('create a pass-through graph and import a simple Admin layout', async ({page}) => {
   await page.getByTitle('新建工作流').click()
+  await choose(page,'确认替换')
   await expect(page.locator('.card')).toHaveCount(2)
   await page.getByRole('button',{name:'运行',exact:true}).click()
   await expect(page.locator('.output')).toHaveText('广州 3 号机组停机，备用设备可用。')
@@ -70,6 +73,7 @@ test('create a pass-through graph and import a simple Admin layout', async ({pag
   await page.locator('input[type=file]').setInputFiles({
     name:'admin.json', mimeType:'application/json', buffer:Buffer.from(JSON.stringify({nodes,edges})),
   })
+  await choose(page,'确认替换')
   await page.locator('.card.AGENT').click()
   await expect(page.locator('.form textarea')).toHaveValue('概括工单')
   await page.getByRole('button',{name:'运行',exact:true}).click()

@@ -1,3 +1,4 @@
+import { choose } from './confirmation'
 import { test, expect } from '@playwright/test'
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
@@ -35,8 +36,6 @@ test('two agent nodes use separate profiles in runs, saved versions and chat', a
     await login(page)
     const button = (name:string) => page.getByRole('button',{name,exact:true})
     const suffix = String(Date.now())
-    const prompts:string[] = []
-    page.on('dialog',d => { prompts.push(d.message()); return d.accept() })
     await button('模型管理').click()
     const row = (name:string) => page.locator('.tiles article').filter({hasText:name+suffix})
     for (const [name,url] of [['alpha',first.url],['beta',second.url]]) {
@@ -48,7 +47,7 @@ test('two agent nodes use separate profiles in runs, saved versions and chat', a
       await button('保存模型').click()
       await row(name).getByText('测试连接').click()
       await expect(page.getByRole('status')).toContainText('连接成功')
-      expect(prompts).toHaveLength(0)
+      await expect(page.getByRole('alertdialog')).toHaveCount(0)
     }
     await row('alpha').getByText('编辑').click()
     await expect(page.getByLabel('API Key')).toHaveValue('')
@@ -60,6 +59,7 @@ test('two agent nodes use separate profiles in runs, saved versions and chat', a
       })),edges:[0,1,2].map(i=>({source:'n'+i,target:'n'+(i+1)}))}
     const file = page.locator('input[type=file]')
     await file.setInputFiles({name:'test.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))})
+    await choose(page,'确认替换')
     const ids:string[] = []
     for (const [i,name] of ['alpha','beta'].entries()) {
       await page.locator('.card.AGENT').nth(i).click()
@@ -70,12 +70,11 @@ test('two agent nodes use separate profiles in runs, saved versions and chat', a
     }
     await page.reload()
     await expect(page.locator('.card.AGENT').first()).toContainText('alpha'+suffix)
-    prompts.length = 0
     await button('试运行').click()
     await page.locator('.test textarea').fill('run')
     await button('运行工作流').click()
     await expect(page.locator('.output')).toHaveText('beta-alpha-run')
-    expect(prompts).toHaveLength(0)
+    await expect(page.getByRole('alertdialog')).toHaveCount(0)
     const downloaded = page.waitForEvent('download')
     await button('导出').click()
     const path = info.outputPath('with-models.json')
@@ -85,12 +84,12 @@ test('two agent nodes use separate profiles in runs, saved versions and chat', a
     expect(raw).not.toContain(first.url)
     expect(JSON.parse(raw).nodes.slice(1,3).map(n=>n.modelId)).toEqual(ids)
     await file.setInputFiles(path)
+    await choose(page,'确认替换')
     await button('对话').click()
     await page.getByLabel('对话消息').fill('chat')
-    prompts.length = 0
     await button('保存并发送').click()
     await expect(page.locator('.answer')).toHaveText('beta-alpha-chat')
-    expect(prompts).toHaveLength(0)
+    await expect(page.getByRole('alertdialog')).toHaveCount(0)
     expect(first.inputs).toEqual(['ping','run','chat'])
     expect(second.inputs).toEqual(['ping','alpha-run','alpha-chat'])
     await page.reload()
@@ -99,8 +98,10 @@ test('two agent nodes use separate profiles in runs, saved versions and chat', a
     await button('流程设计').click()
     await button('模型管理').click()
     await row('alpha').getByText('删除').click()
+    await choose(page,'确认删除')
     await expect(page.getByRole('alert')).toContainText('历史版本仍引用')
     await row('alpha').getByText('停用',{exact:true}).click()
+    await choose(page,'确认停用')
     await expect(row('alpha')).toContainText('已停用')
     await button('返回画布').click()
     await button('校验').click()

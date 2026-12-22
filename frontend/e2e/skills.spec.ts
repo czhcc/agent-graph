@@ -1,3 +1,4 @@
+import { choose } from './confirmation'
 import { test, expect } from '@playwright/test'
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
@@ -38,7 +39,6 @@ test('import and edit skills, load only node grants and persist skill traces', a
     const row=(name:string)=>page.locator('.tiles article').filter({hasText:name})
     const check=(name:string)=>page.getByRole('checkbox',{name,exact:true})
     await login(page)
-    page.on('dialog',d=>d.accept())
     await button('Skill 管理').click()
     const chooser=page.waitForEvent('filechooser')
     await button('导入 Skill').click()
@@ -52,6 +52,9 @@ test('import and edit skills, load only node grants and persist skill traces', a
     await expect(row(a)).toContainText('v2')
     await button('新建 Skill').click()
     await page.getByLabel('SKILL.md',{exact:true}).fill(markdown(c,'review-body'))
+    await button('关闭编辑').click()
+    await choose(page,'取消')
+    await expect(page.getByLabel('SKILL.md',{exact:true})).toHaveValue(markdown(c,'review-body'))
     await button('保存 Skill').click()
     await expect(row(c)).toBeVisible()
     await button('返回画布').click()
@@ -69,6 +72,7 @@ test('import and edit skills, load only node grants and persist skill traces', a
     })),edges:[0,1,2].map(i=>({source:'n'+i,target:'n'+(i+1)}))}
     const file=page.locator('input[type=file]')
     await file.setInputFiles({name:'nodes.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(flow))})
+    await choose(page,'确认替换')
     for (const i of [0,1]) {
       await page.locator('.card.AGENT').nth(i).click()
       const option=page.locator('#node-model option').filter({hasText:'技能模型'+suffix})
@@ -89,6 +93,7 @@ test('import and edit skills, load only node grants and persist skill traces', a
     expect(raw).not.toContain('edited-private-body')
     expect(JSON.parse(raw).nodes[1].skillIds).toHaveLength(2)
     await file.setInputFiles(path)
+    await choose(page,'确认替换')
     await page.reload()
     await button('运行').click()
     await expect(page.locator('.output')).toContainText('step-two',{timeout:18000})
@@ -111,8 +116,10 @@ test('import and edit skills, load only node grants and persist skill traces', a
     await button('流程设计').click()
     await button('Skill 管理').click()
     await row(a).getByText('删除').click()
+    await choose(page,'确认删除')
     await expect(page.getByRole('alert')).toContainText('仍引用')
     await row(a).getByText('停用',{exact:true}).click()
+    await choose(page,'确认停用')
     await expect(row(a)).toContainText('已停用')
     await button('返回画布').click()
     await button('校验').click()

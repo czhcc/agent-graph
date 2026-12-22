@@ -25,6 +25,9 @@ import VersionPanel from './VersionPanel.vue'
 import sample from './example.json'
 import approval from './approval.json'
 import variableSample from './variables.json'
+import { useConfirmation } from './confirmation'
+
+const ask = useConfirmation()
 
 const ChatRoom = defineAsyncComponent(() => import('./ChatRoom.vue'))
 const VariableManager=defineAsyncComponent(()=>import('./VariableManager.vue'))
@@ -233,9 +236,12 @@ function removeNode() {
   edges.value = edges.value.filter(e => e.source !== id && e.target !== id)
   focusId.value = ''
 }
-function replace(raw: string, warning = '', focus?:string) {
+async function replace(raw: string, warning = '', focus?:string) {
   const incoming = readFlow(raw)
-  if ((dirty.value || warning || view.value==='editor') && !window.confirm(warning + '将替换当前画布，继续前可先取消并导出草稿。')) return
+  if ((dirty.value || warning || view.value==='editor') && !await ask({
+    title:'替换当前画布？', action:'确认替换', danger:dirty.value,
+    message:warning + '将打开「'+incoming.name+'」。如需保留当前画布，请先取消并导出草稿。'
+  })) return
   base.value = undefined
   go('editor')
   applyCanvas(incoming)
@@ -266,10 +272,10 @@ async function importFile() {
     const raw = await item.text()
     const data = JSON.parse(raw)
     if (data?.config || data?.nodes?.[0]?.position) {
-      replace(JSON.stringify(migrateAdmin(raw)),
+      await replace(JSON.stringify(migrateAdmin(raw)),
         '仅迁移 Admin 开始、大模型、结束节点的位置、名称、连线与系统提示词。模型、变量、用户模板和输出映射不会迁移，请重新核对。\n')
     } else {
-      replace(raw)
+      await replace(raw)
     }
   } catch (e) { notice('导入失败 · ' + (e as Error).message, true) }
   finally { if (file.value) file.value.value = '' }

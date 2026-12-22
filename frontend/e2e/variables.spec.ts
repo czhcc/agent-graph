@@ -1,11 +1,12 @@
+import { choose } from './confirmation'
 import {expect,test} from '@playwright/test'
 import {login} from './login'
 
 test('city example remembers the last city and resets the per-turn topic',async({page})=>{
   await login(page)
-  page.on('dialog',d=>d.accept())
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
   await button('城市记忆示例').click()
+  await choose(page,'确认替换')
   await button('变量管理').click()
   await button('会话变量').click()
   await expect(button('编辑 city')).toBeVisible()
@@ -22,7 +23,6 @@ test('city example remembers the last city and resets the per-turn topic',async(
 
 test('define scoped variables, assign in sequence, round-trip and inspect the next turn',async({page},info)=>{
   await login(page)
-  page.on('dialog',d=>d.accept())
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
   const file=page.locator('header input[type=file]')
   const flow={version:1,name:'变量示例',nodes:[
@@ -31,6 +31,7 @@ test('define scoped variables, assign in sequence, round-trip and inspect the ne
     {id:'end',label:'结束',type:'END',x:0,y:280,value:''},
   ],edges:[{source:'start',target:'update'},{source:'update',target:'end'}]}
   await file.setInputFiles({name:'variables.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(flow))})
+  await choose(page,'确认替换')
   await page.locator('.card.ASSIGN').waitFor()
   await button('变量管理').click()
   const dialog=page.getByRole('dialog',{name:'变量管理'})
@@ -41,6 +42,10 @@ test('define scoped variables, assign in sequence, round-trip and inspect the ne
     await button(global?'保存环境变量':'保存变量').click()
     await expect(button('编辑 '+name)).toBeVisible()
   }
+  await add('temporary','String','删除测试')
+  await button('删除 temporary').click()
+  await choose(page,'确认删除')
+  await expect(button('编辑 temporary')).toHaveCount(0)
   await add('title','String','访问')
   await button('会话变量').click()
   await add('count','Number','0')
@@ -68,6 +73,7 @@ test('define scoped variables, assign in sequence, round-trip and inspect the ne
   const path=info.outputPath('variables.json')
   await (await download).saveAs(path)
   await file.setInputFiles(path)
+  await choose(page,'确认替换')
   await page.reload()
   await button('运行').click()
   await expect(page.locator('.output')).toHaveText('广州访问第1')

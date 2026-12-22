@@ -1,9 +1,13 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
-import { ArrowRight, Workflow, LockKeyhole, UserRound, Eye, EyeOff } from '@lucide/vue'
+import { onMounted, onUnmounted, provide, ref, useTemplateRef } from 'vue'
+import { ArrowRight, Workflow, LockKeyhole, UserRound, Eye, EyeOff, X } from '@lucide/vue'
+import ConfirmationDialog from './ConfirmationDialog.vue'
+import { confirmationKey } from './confirmation'
 import App from './App.vue'
 import * as api from './api'
 
+const confirmation = useTemplateRef<InstanceType<typeof ConfirmationDialog>>('confirmation')
+provide(confirmationKey, options => confirmation.value?.ask(options) ?? Promise.resolve(false))
 const user = ref<string|null>(null)
 const username = ref('admin')
 const password = ref('')
@@ -26,7 +30,6 @@ async function authenticate(action:'check'|'login'|'logout') {
     visible.value = false
   } catch (e) {
     error.value = (e as Error).message
-    if (user.value) window.alert(error.value)
   } finally { pending.value = false }
 }
 function expired() {
@@ -41,7 +44,13 @@ onUnmounted(() => window.removeEventListener('session-expired', expired))
 </script>
 
 <template>
-  <App v-if="user" :user="user" @logout="authenticate('logout')" />
+  <template v-if="user">
+    <App :user="user" @logout="authenticate('logout')" />
+    <ConfirmationDialog ref="confirmation" />
+    <div v-if="error" class="session-error" role="alert">
+      {{error}}<button aria-label="关闭错误提示" @click="error=''"><X/></button>
+    </div>
+  </template>
   <section class="login" v-else>
     <form @submit.prevent="authenticate('login')">
       <div class="brand"><span class="logo"><Workflow/></span>Agent Graph</div>
@@ -63,6 +72,9 @@ onUnmounted(() => window.removeEventListener('session-expired', expired))
 </template>
 
 <style scoped>
+.session-error { position:fixed; top:16px; left:50%; transform:translateX(-50%); z-index:100;
+  display:flex; align-items:center; max-width:90vw; padding:4px 6px 4px 16px; background:#fff2f2;
+  border:1px solid #f5cece; border-radius:10px; box-shadow:0 4px 20px #1c293d16 }
 .login { grid-row:1/-1; display:grid; place-items:center; padding:20px;
   background:radial-gradient(circle,#d4e4e6 1px,transparent 1px) 0 0/23px 23px,linear-gradient(130deg,#e7f6f3,#f6f8fc 60%,#eaf0ff) }
 form { width:min(400px,100%); padding:38px; border:1px solid var(--line); background:white; border-radius:20px; box-shadow:0 16px 56px #23465812 }

@@ -8,6 +8,9 @@ import CallTimeline from './CallTimeline.vue'
 import VariableTrace from './VariableTrace.vue'
 import { catalog } from './nodes'
 import { externalAccess, type Workflow } from './workflow'
+import { useConfirmation } from './confirmation'
+
+const ask = useConfirmation()
 
 const agents = defineModel<api.AgentProfile[]>('agents',{required:true})
 const props = defineProps<{models:api.ModelProfile[]; workflow:Workflow; base?:api.Binding; dirty:boolean}>()
@@ -124,8 +127,11 @@ async function loadList(index:number):Promise<void> {
   page.value = index
   more.value = data.hasNext
 }
-function removeChat(item:api.Chat) {
-  if (!window.confirm('确定删除对话「'+item.title+'」吗？\n全部 '+item.turnCount+' 轮消息、调试记录和会话变量都将永久删除，无法恢复。')) return
+async function removeChat(item:api.Chat) {
+  if (!await ask({
+    title:'删除对话？', action:'确认删除', danger:true,
+    message:'「'+item.title+'」的全部 '+item.turnCount+' 轮消息、调试记录和会话变量都将永久删除，无法恢复。'
+  })) return
   task(async () => {
     try {
       await api.deleteChat(item)
@@ -252,7 +258,10 @@ async function inspect(message:api.Message) {
 }
 async function openCanvas() {
   if (chat.value?.kind!=='WORKFLOW') return
-  if (props.dirty && !window.confirm('打开会话对应的版本会替换当前画布，是否继续？')) return
+  if (props.dirty && !await ask({
+    title:'替换当前画布？', action:'确认替换', danger:true,
+    message:'打开会话对应的工作流版本会覆盖当前画布，未保存的修改将丢失。'
+  })) return
   emit('open',await api.openVersion(chat.value.workflowId,chat.value.revision))
 }
 async function submitMessage(text:string) {

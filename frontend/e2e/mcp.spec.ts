@@ -1,3 +1,4 @@
+import { choose } from './confirmation'
 import { test, expect } from '@playwright/test'
 import { createServer, type ServerResponse } from 'node:http'
 import { readFile } from 'node:fs/promises'
@@ -79,7 +80,6 @@ test('discover paged HTTP and SSE tools, scope by node and disambiguate duplicat
   const b = await fixture('B',true)
   try {
     await login(page)
-    page.on('dialog', d=>d.accept())
     const suffix = String(Date.now())
     const button = (name:string) => page.getByRole('button',{name,exact:true})
     const row = (name:string) => page.locator('.tiles article').filter({hasText:name+suffix})
@@ -116,6 +116,7 @@ test('discover paged HTTP and SSE tools, scope by node and disambiguate duplicat
     })),edges:[0,1,2].map(i=>({source:'n'+i,target:'n'+(i+1)}))}
     const file = page.locator('input[type=file]')
     await file.setInputFiles({name:'agents.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(flow))})
+    await choose(page,'确认替换')
     const tool = (name:string)=>page.getByLabel(name+suffix+' / lookup',{exact:true})
     for (const i of [0,1]) {
       await page.locator('.card.AGENT').nth(i).click()
@@ -141,6 +142,7 @@ test('discover paged HTTP and SSE tools, scope by node and disambiguate duplicat
     expect(raw).not.toContain(a.url)
     expect(JSON.parse(raw).nodes[1].mcpTools).toHaveLength(2)
     await file.setInputFiles(path)
+    await choose(page,'确认替换')
     await page.reload()
     await button('运行').click()
     await expect(page.locator('.output')).toContainText('answer-B',{timeout:25000})
@@ -158,7 +160,11 @@ test('discover paged HTTP and SSE tools, scope by node and disambiguate duplicat
     await expect(page.locator('.log')).toContainText('MCP · B'+suffix+' / lookup · 成功')
     await button('流程设计').click()
     await button('MCP 服务').click()
+    await row('A').getByText('停用',{exact:true}).click()
+    await choose(page,'取消')
+    await expect(row('A').getByText('停用',{exact:true})).toBeVisible()
     await row('A').getByText('删除').click()
+    await choose(page,'确认删除')
     await expect(page.getByRole('alert')).toContainText('工作流版本仍引用')
     a.state.down = true
     await row('A').getByText('刷新工具').click()
@@ -178,7 +184,6 @@ test('direct MCP node passes escaped variables without a model', async ({page})=
   const f=await fixture('direct',false)
   try {
     await login(page)
-    page.on('dialog',d=>d.accept())
     const {csrf}=await (await page.request.get('/api/session')).json()
     const res=await page.request.post('/api/mcp/servers',{headers:{'X-CSRF-TOKEN':csrf},data:{
       name:'direct-'+Date.now(),endpoint:f.url+'/mcp',transport:'STREAMABLE_HTTP',authType:'BEARER',token:'fixture-A',enabled:true,
@@ -193,6 +198,7 @@ test('direct MCP node passes escaped variables without a model', async ({page})=
       mcpTools:i===1?[{serverId,name:'lookup'}]:[],
     })),edges:[0,1].map(i=>({source:'n'+i,target:'n'+(i+1)}))}
     await page.locator('header input[type=file]').setInputFiles({name:'direct.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(flow))})
+    await choose(page,'确认替换')
     await page.getByRole('button',{name:'试运行',exact:true}).click()
     await page.getByLabel('运行输入').fill('设备"A"')
     await page.getByRole('button',{name:'运行工作流'}).click()

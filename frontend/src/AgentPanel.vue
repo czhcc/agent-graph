@@ -5,6 +5,9 @@ import ResourcePanel from './ResourcePanel.vue'
 import * as api from './api'
 import ToolPicker from './ToolPicker.vue'
 import SkillPicker from './SkillPicker.vue'
+import { useConfirmation } from './confirmation'
+
+const ask = useConfirmation()
 
 const props=defineProps<{popup?:boolean; selectable?:boolean;
   agents:api.AgentProfile[]; models:api.ModelProfile[]; servers:api.McpServer[]; skills:api.Skill[]
@@ -43,8 +46,12 @@ function start(profile?:api.AgentProfile,seed?:api.AgentConfig) {
     enabled:s?.enabled ?? true,skillIds:[...s?.skillIds ?? []],mcpTools:[...s?.mcpTools ?? []]}
   baseline=JSON.stringify(draft.value)
 }
-function leave() {
-  if (busy.value || (draft.value && baseline!==JSON.stringify(draft.value) && !window.confirm('放弃尚未保存的修改？'))) return
+async function leave() {
+  if (busy.value) return
+  if (draft.value && baseline!==JSON.stringify(draft.value) && !await ask({
+    title:'放弃修改？', action:'放弃修改', danger:true,
+    message:'关闭编辑后，尚未保存的修改将丢失。'
+  })) return
   reset()
   draft.value=undefined
   if (props.editId || props.seed) emit('close')
@@ -66,13 +73,19 @@ function save() {
     message.value='已保存「'+saved.name+'」'
   })
 }
-function toggle(s:api.AgentProfile) {
-  if (s.enabled && !window.confirm('停用后，引用此智能体的工作流将无法运行。确认停用？')) return
+async function toggle(s:api.AgentProfile) {
+  if (s.enabled && !await ask({
+    title:'停用智能体？', action:'确认停用', danger:true,
+    message:'停用「'+s.name+'」后，引用它的工作流将无法运行。'
+  })) return
   perform(async ()=>{await api.enableAgent(s);await reload()})
 }
-function remove(s:api.AgentProfile) {
-  if (window.confirm('确认删除智能体「'+s.name+'」？关联的模型、MCP 服务和 Skill 将保留。'))
-    perform(async ()=>{await api.deleteAgent(s);await reload()})
+async function remove(s:api.AgentProfile) {
+  if (!await ask({
+    title:'删除智能体？', action:'确认删除', danger:true,
+    message:'将删除智能体「'+s.name+'」。关联的模型、MCP 服务和 Skill 会保留。'
+  })) return
+  perform(async ()=>{await api.deleteAgent(s);await reload()})
 }
 onMounted(()=>{
   perform(async ()=>{

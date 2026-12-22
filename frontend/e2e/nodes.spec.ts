@@ -1,9 +1,9 @@
+import { choose } from './confirmation'
 import { test, expect } from '@playwright/test'
 import { login } from './login'
 
 test('system picker keeps the original question across intent routing, save and chat',async({page})=>{
   await login(page)
-  page.on('dialog',d=>d.accept())
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
   const flow={version:1,name:'意图分流',nodes:[
     {id:'s',type:'START',label:'开始',value:'',x:160,y:0},
@@ -17,6 +17,7 @@ test('system picker keeps the original question across intent routing, save and 
   ]}
   await page.locator('header input[type=file]').setInputFiles({
     name:'route.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(flow))})
+  await choose(page,'确认替换')
   for(const kind of ['LLM','AGENT']){
     await page.locator('.card.'+kind).click()
     await button('节点输入插入变量').click()
@@ -47,12 +48,12 @@ test('system picker keeps the original question across intent routing, save and 
 test('insert a variable, preview rejection, approve and resume a saved turn after refresh', async ({page})=>{
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
   await login(page)
-  page.on('dialog', d=>d.accept())
   await expect(page.locator('.item')).toHaveCount(24)
   await page.getByLabel('搜索节点').fill('迭代')
   await expect(page.locator('.item')).toHaveCount(1)
   await page.getByLabel('搜索节点').clear()
   await button('工单审核示例').click()
+  await choose(page,'确认替换')
   await page.locator('.card.TEMPLATE').filter({hasText:'生成摘要'}).click()
   const field=page.getByLabel('文本模板',{exact:true})
   await field.fill('工单 · ')

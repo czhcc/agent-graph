@@ -1,3 +1,4 @@
+import { choose } from './confirmation'
 import { test, expect } from '@playwright/test'
 import { login } from './login'
 
@@ -61,17 +62,20 @@ test('cancel deletion, delete another chat and remove the open chat permanently'
   await button('发送').click()
   await expect(page.locator('.answer')).toContainText(second)
   await input.fill('未发送的草稿')
-  page.once('dialog',d=>d.dismiss())
   await remove(first).click()
+  const dialog = page.getByRole('alertdialog',{name:'删除对话？'})
+  await expect(dialog).toContainText(first)
+  await expect(dialog.getByRole('button',{name:'取消'})).toBeFocused()
+  await choose(page,'取消')
   await expect(remove(first)).toBeVisible()
-  page.once('dialog',d=>d.accept())
   await remove(first).click()
+  await choose(page,'确认删除')
   await expect(remove(first)).toHaveCount(0)
   await expect(input).toHaveValue('未发送的草稿')
   await expect(page.locator('.answer')).toContainText(second)
   await expect(page.locator('.log')).toContainText(second)
-  page.once('dialog',d=>d.accept())
   await remove(second).click()
+  await choose(page,'确认删除')
   await expect(remove(second)).toHaveCount(0)
   await expect(page.locator('.answer,.log details')).toHaveCount(0)
   await expect(input).toHaveValue('')
@@ -84,7 +88,6 @@ test('cancel deletion, delete another chat and remove the open chat permanently'
 
 test('use a saved flow from the selector and view a failed node after reload', async ({page}) => {
   await login(page)
-  page.on('dialog', d => d.accept())
   const button = (name:string) => page.getByRole('button',{name,exact:true})
   const name = '输出长度检查 ' + Date.now()
   await page.getByLabel('工作流名称').fill(name)
@@ -94,6 +97,8 @@ test('use a saved flow from the selector and view a failed node after reload', a
   await button('确认保存').click()
   await expect(page.getByTitle('版本历史')).toHaveText('V1')
   await button('恢复示例').click()
+  await choose(page,'确认替换')
+  await page.getByLabel('工作流名称').fill('未保存的画布')
   await button('对话').click()
   const option = page.locator('option').filter({hasText:name})
   await expect(option).toHaveCount(1)
@@ -109,6 +114,7 @@ test('use a saved flow from the selector and view a failed node after reload', a
   await expect(page.locator('.answer').last()).toHaveText('好好好')
   await expect(page.locator('.log')).toContainText('历史上下文 0 轮')
   await page.getByTitle('在画布打开本次对话的工作流版本').click()
+  await choose(page,'确认替换')
   await expect(page.getByLabel('工作流名称')).toHaveValue(name)
 })
 

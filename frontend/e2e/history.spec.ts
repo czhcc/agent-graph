@@ -1,3 +1,4 @@
+import { choose } from './confirmation'
 import { login } from './login'
 import { test, expect, type Page } from '@playwright/test'
 
@@ -10,7 +11,6 @@ async function save(page: Page, note: string) {
 
 test('save, reopen from another browser, handle conflicts, restore and archive', async ({page, browser}) => {
   await login(page)
-  page.on('dialog', d => d.accept())
   const name = '版本回归 ' + Date.now()
   await page.getByLabel('工作流名称').fill(name)
   await save(page, '首版')
@@ -19,7 +19,6 @@ test('save, reopen from another browser, handle conflicts, restore and archive',
   await expect(page.getByTitle('版本历史')).toHaveText('V1')
 
   const other = await browser.newPage()
-  other.on('dialog', d => d.accept())
   await login(other,page.url())
   await button(other, '工作流库').click()
   await other.locator('article').filter({hasText:name}).getByText('打开').click()
@@ -39,6 +38,7 @@ test('save, reopen from another browser, handle conflicts, restore and archive',
   await button(page, '查看 V1').click()
   await expect(page.locator('pre')).toContainText(name)
   await button(page, '恢复为新版本').click()
+  await choose(page,'确认恢复')
   await expect(page.getByTitle('版本历史')).toHaveText('V3')
   await expect(page.getByLabel('工作流名称')).toHaveValue(name)
   await page.getByTitle('版本历史').click()
@@ -52,11 +52,13 @@ test('save, reopen from another browser, handle conflicts, restore and archive',
   await button(page,'工作流库').click()
   const entry = page.locator('article').filter({hasText:name})
   await entry.getByTitle('归档').click()
+  await choose(page,'确认归档')
   await expect(entry).toHaveCount(0)
   await button(page,'已归档').click()
   await entry.getByTitle('取消归档').click()
   await expect(entry).toHaveCount(0)
   await button(page,'使用中').click()
   await entry.getByText('打开').click()
+  await choose(page,'确认替换')
   await expect(page.getByTitle('版本历史')).toHaveText('V3')
 })

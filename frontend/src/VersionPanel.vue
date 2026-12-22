@@ -3,6 +3,9 @@ import { computed, onMounted, ref } from 'vue'
 import { ArrowLeft, ArrowRight, FileClock, History, Save, X } from '@lucide/vue'
 import * as api from './api'
 import type { Workflow } from './workflow'
+import { useConfirmation } from './confirmation'
+
+const ask = useConfirmation()
 
 const props = defineProps<{ view: 'save'|'history'; workflow: Workflow; base?: api.Binding; dirty: boolean }>()
 const emit = defineEmits<{
@@ -50,11 +53,13 @@ function save() {
 function inspect(revision: number) {
   perform(async () => { preview.value = await api.openVersion(props.base!.id, revision) })
 }
-function restore() {
+async function restore() {
   const base = props.base!
   const version = preview.value!.revision
-  if (!window.confirm('恢复 V' + version + ' 将生成 V' + (base.revision+1)
-    + ' 并替换当前画布。未保存的修改会丢失，原有历史会保留。')) return
+  if (!await ask({
+    title:'恢复 V'+version+'？', action:'确认恢复', danger:props.dirty,
+    message:'将生成 V'+(base.revision+1)+' 并替换当前画布。未保存的修改会丢失，原有历史会保留。'
+  })) return
   perform(async () => emit('loaded', await api.restoreVersion(base, version)))
 }
 onMounted(() => {

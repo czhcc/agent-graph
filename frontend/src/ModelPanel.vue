@@ -3,6 +3,9 @@ import { computed, onMounted, ref } from 'vue'
 import { Cpu, Pencil, Plus, Power, Trash2, Zap } from '@lucide/vue'
 import ResourcePanel from './ResourcePanel.vue'
 import * as api from './api'
+import { useConfirmation } from './confirmation'
+
+const ask = useConfirmation()
 
 const props=defineProps<{popup?:boolean;models:api.ModelProfile[]}>()
 const emit = defineEmits<{close:[];updated:[models:api.ModelProfile[]]}>()
@@ -47,15 +50,21 @@ function save() {
     await reload()
   })
 }
-function toggle(item:api.ModelProfile) {
-  if (item.enabled && !window.confirm('停用后，引用此配置的工作流将无法执行，确认停用？')) return
+async function toggle(item:api.ModelProfile) {
+  if (item.enabled && !await ask({
+    title:'停用模型？', action:'确认停用', danger:true,
+    message:'停用「'+item.name+'」后，引用它的工作流将无法运行。'
+  })) return
   perform(async () => {
     await api.saveModel({...draft(item),enabled:!item.enabled},item.id)
     await reload()
   })
 }
-function remove(item:api.ModelProfile) {
-  if (!window.confirm('删除「'+item.name+'」及其存储的密钥？此操作不可撤销。')) return
+async function remove(item:api.ModelProfile) {
+  if (!await ask({
+    title:'删除模型？', action:'确认删除', danger:true,
+    message:'将永久删除「'+item.name+'」及其已保存的密钥。'
+  })) return
   perform(async () => { await api.deleteModel(item); await reload() })
 }
 function test(item:api.ModelProfile) {

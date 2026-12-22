@@ -2,6 +2,9 @@
 import { onMounted, ref } from 'vue'
 import { Archive, ArrowLeft, ArrowRight, ArrowUpRight, Bot, GitBranch, ClipboardCheck, FolderOpen, Plus, Workflow } from '@lucide/vue'
 import * as api from './api'
+import { useConfirmation } from './confirmation'
+
+const ask = useConfirmation()
 
 const props=defineProps<{dirty:boolean;base?:api.Binding}>()
 const emit=defineEmits<{
@@ -35,14 +38,18 @@ async function fetchPage(index: number, archive = archived.value) {
 function load(index: number, archive?: boolean) {
   perform(() => fetchPage(index, archive))
 }
-function replaceAllowed() {
-  return !props.dirty || window.confirm('当前画布有未保存到数据库的内容，确认替换？')
+async function open(entry: api.Entry) {
+  if (props.dirty && !await ask({
+    title:'替换当前画布？', action:'确认替换', danger:true,
+    message:'打开「'+entry.name+'」会覆盖当前画布，未保存的修改将丢失。'
+  })) return
+  perform(async () => emit('loaded', await api.openWorkflow(entry.id)))
 }
-function open(entry: api.Entry) {
-  if (replaceAllowed()) perform(async () => emit('loaded', await api.openWorkflow(entry.id)))
-}
-function archiveEntry(entry: api.Entry) {
-  if (!entry.archived && !window.confirm('归档「' + entry.name + '」？历史将保留，可在已归档列表中移回。')) return
+async function archiveEntry(entry: api.Entry) {
+  if (!entry.archived && !await ask({
+    title:'归档工作流？', action:'确认归档',
+    message:'「'+entry.name+'」的历史版本将保留，你可以从已归档列表中移回。'
+  })) return
   perform(async () => {
     await api.setArchived(entry)
     if (!entry.archived) emit('archived', entry.id)
