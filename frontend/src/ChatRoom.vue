@@ -6,10 +6,10 @@ import * as api from './api'
 import MarkdownText from './MarkdownText.vue'
 import CallTimeline from './CallTimeline.vue'
 import { catalog } from './nodes'
-import { externalAccess, accessNotice, grantNotice, type Workflow } from './workflow'
+import { externalAccess, type Workflow } from './workflow'
 
 const agents = defineModel<api.AgentProfile[]>('agents',{required:true})
-const props = defineProps<{models:api.ModelProfile[]; skills:api.Skill[]; servers:api.McpServer[]; workflow:Workflow; base?:api.Binding; dirty:boolean}>()
+const props = defineProps<{models:api.ModelProfile[]; workflow:Workflow; base?:api.Binding; dirty:boolean}>()
 const emit = defineEmits<{ saved:[snapshot:api.Snapshot]; open:[snapshot:api.Snapshot]; editor:[] }>()
 const key = 'agent-graph.chat'
 const list = ref<api.Chat[]>([])
@@ -268,12 +268,6 @@ async function send() {
   const workflow = pinned.value ?? props.workflow
   if (direct.value || workflow.nodes.some(n=>n.agentId)) agents.value=await api.agents()
   if (unavailable.value) return
-  if (external.value) {
-    const notice = direct.value
-      ? grantNotice([{...agent.value!, label:agent.value!.name}], props.servers, props.skills)
-      : accessNotice(workflow,props.servers,props.skills,agents.value)
-    if (!window.confirm(notice+'可能将输入、提示词和近期对话发送到外部服务，确认发送？')) return
-  }
   const result = await submitMessage(text)
   stop()
   chat.value = result.chat

@@ -48,6 +48,7 @@ test('two agent nodes use separate profiles in runs, saved versions and chat', a
       await button('保存模型').click()
       await row(name).getByText('测试连接').click()
       await expect(page.getByRole('status')).toContainText('连接成功')
+      expect(prompts).toHaveLength(0)
     }
     await row('alpha').getByText('编辑').click()
     await expect(page.getByLabel('API Key')).toHaveValue('')
@@ -69,11 +70,12 @@ test('two agent nodes use separate profiles in runs, saved versions and chat', a
     }
     await page.reload()
     await expect(page.locator('.card.AGENT').first()).toContainText('alpha'+suffix)
+    prompts.length = 0
     await button('试运行').click()
     await page.locator('.test textarea').fill('run')
     await button('运行工作流').click()
     await expect(page.locator('.output')).toHaveText('beta-alpha-run')
-    expect(prompts.some(text=>text.includes('确认运行'))).toBeTruthy()
+    expect(prompts).toHaveLength(0)
     const downloaded = page.waitForEvent('download')
     await button('导出').click()
     const path = info.outputPath('with-models.json')
@@ -85,9 +87,10 @@ test('two agent nodes use separate profiles in runs, saved versions and chat', a
     await file.setInputFiles(path)
     await button('对话').click()
     await page.getByLabel('对话消息').fill('chat')
+    prompts.length = 0
     await button('保存并发送').click()
     await expect(page.locator('.answer')).toHaveText('beta-alpha-chat')
-    expect(prompts.some(text=>text.includes('确认发送'))).toBeTruthy()
+    expect(prompts).toHaveLength(0)
     expect(first.inputs).toEqual(['ping','run','chat'])
     expect(second.inputs).toEqual(['ping','alpha-run','alpha-chat'])
     await page.reload()

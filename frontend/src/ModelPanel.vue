@@ -59,7 +59,6 @@ function remove(item:api.ModelProfile) {
   perform(async () => { await api.deleteModel(item); await reload() })
 }
 function test(item:api.ModelProfile) {
-  if (!window.confirm('向 '+item.baseUrl+' 的 '+item.modelName+' 发送一条测试消息？可能产生模型调用费用。')) return
   perform(async () => {
     testing.value = item.id
     const result = await api.testModel(item.id)

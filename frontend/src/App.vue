@@ -7,7 +7,7 @@ import { PanelLeftClose, PanelLeftOpen, ArrowLeft, BookOpen, Plug, Cpu, LogOut, 
 import { catalog, groups, ports } from './nodes'
 import VariableField from './VariableField.vue'
 import NodeSettings from './NodeSettings.vue'
-import { connection, kinds, externalAccess, upstream, branching, type Options, readFlow, writeFlow, usesModel, accessNotice, type ToolRef, type Card, type Kind, type Result } from './workflow'
+import { connection, kinds, externalAccess, upstream, branching, type Options, readFlow, writeFlow, usesModel, type ToolRef, type Card, type Kind, type Result } from './workflow'
 import { migrateAdmin } from './admin'
 import * as api from './api'
 import AgentPanel from './AgentPanel.vue'
@@ -292,7 +292,6 @@ async function submit(run: boolean) {
       const info = await api.runtime()
       mode.value = info.mode
       if (flow.value.nodes.some(n=>n.agentId)) agents.value=await api.agents()
-      if (externalAccess(flow.value,mode.value,agents.value) && !window.confirm(accessNotice(flow.value,servers.value,skills.value,agents.value)+'此流程可能调用外部服务并发送节点数据，确认运行？')) return
       const response = await api.execute(flow.value, input.value)
       if (key === editKey.value) result.value = response
       else notice('画布已变更，请重新运行')
@@ -343,7 +342,7 @@ async function submit(run: boolean) {
     @updated="servers=$event;result=undefined"/>
   <ModelPanel v-if="view==='models'||modelPanel" :popup="modelPanel" :models="models" @close="modelPanel=false"
     @updated="models=$event;result=undefined"/>
-  <ChatRoom v-if="view==='chat'" :models="models" v-model:agents="agents" :skills="skills" :servers="servers" :workflow="flow" :base="base" :dirty="dirty"
+  <ChatRoom v-if="view==='chat'" :models="models" v-model:agents="agents" :workflow="flow" :base="base" :dirty="dirty"
     @saved="bind($event,false)" @editor="backToEditor"
     @open="bind($event,true);backToEditor()"/>
   <div v-if="view==='editor'" class="editor">
