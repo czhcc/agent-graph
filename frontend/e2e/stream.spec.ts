@@ -89,6 +89,12 @@ test('stream agent and workflow Markdown before completion, reconnect and replay
     await click('发送')
     const log=page.locator('.log')
     await expect(log.locator('.timeline .MCP.RUNNING')).toContainText('unit-7',{timeout:12000})
+    await expect(page.getByRole('button',{name:'删除对话：查设备'}).first()).toBeDisabled()
+    const chatId=await page.evaluate(()=>sessionStorage.getItem('agent-graph.chat'))
+    const deletion=await page.request.post('/api/chats/'+chatId+'/delete',{
+      headers:{'X-CSRF-TOKEN':csrf},data:{expectedTurn:1}
+    })
+    expect(deletion.status()).toBe(409)
     await expect(log.locator('.timeline .SKILL.SUCCEEDED')).toContainText(skillName+' v1 / SKILL.md')
     await expect(log).not.toContainText(/hidden-input|internal-body/)
     tool.release()

@@ -83,6 +83,8 @@ export type Message = {id:string; turnNumber:number; question:string; answer:str
 export type Trace = {message:Message; steps:Result['steps']}
 type Accepted = {chat:Chat; message:Message}
 export const chats = (page:number) => request<Page<Chat>>(`chats?page=${page}`)
+export const deleteChat = (chat:Chat) =>
+  request<{deleted:boolean}>(`chats/${chat.id}/delete`,{expectedTurn:chat.turnCount})
 export const chatHistory = (id:string,before?:number) =>
   request<{chat:Chat; messages:Message[]; hasEarlier:boolean}>(`chats/${id}` + (before ? '?before='+before : ''))
 export const trace = (id:string,turn:string) => request<Trace>(`chats/${id}/turns/${turn}`)

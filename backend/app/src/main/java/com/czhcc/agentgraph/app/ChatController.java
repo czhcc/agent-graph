@@ -10,6 +10,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.http.MediaType;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import jakarta.servlet.http.HttpServletResponse;
+import java.util.Map;
 import java.util.UUID;
 
 @RestController
@@ -17,6 +18,7 @@ import java.util.UUID;
 class ChatController {
     record Start(UUID workflowId, Integer revision, UUID agentId, String input) {}
     record Send(int expectedTurn, String input) {}
+    record Delete(int expectedTurn) {}
     record Accepted(ChatStore.Summary chat, ChatStore.Message message) {}
 
     private final ChatStore store;
@@ -38,6 +40,12 @@ class ChatController {
     @GetMapping("/{id}")
     ChatStore.History history(Principal user, @PathVariable UUID id, @RequestParam(required = false) Integer before) {
         return store.history(user.getName(), id, before);
+    }
+
+    @PostMapping("/{id}/delete")
+    Map<String, Boolean> delete(Principal user, @PathVariable UUID id, @RequestBody Delete request) {
+        store.delete(user.getName(), id, request.expectedTurn());
+        return Map.of("deleted", true);
     }
 
     @GetMapping("/{id}/turns/{turnId}")

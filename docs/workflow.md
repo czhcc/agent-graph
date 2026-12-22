@@ -31,6 +31,7 @@
 | `POST /api/chats` | `workflowId`、`revision`、`input` | 202，创建指定工作流版本的会话并提交首轮 |
 | `GET /api/chats` | 可选 `page=0` | 当前账号的会话，按更新时间倒序，每页 30 条 |
 | `GET /api/chats/{id}` | 可选 `before`，不含该轮 | `chat`、按时间顺序排列的最近 30 轮 `messages`、`hasEarlier` |
+| `POST /api/chats/{id}/delete` | `expectedTurn`，取列表中的 `turnCount` | 200，返回 `{"deleted":true}`，永久删除本账号的该会话、全部轮次、调试记录和等待状态。会话不存在或不属于当前账号返回 404，轮数变化或仍在执行返回 409 |
 | `POST /api/chats/{id}/turns` | `expectedTurn`、`input` | 202，提交下一轮 |
 | `GET /api/chats/{id}/turns/{turnId}` | 无 | 本轮 `message` 和有序的节点 `steps` |
 | `GET /api/chats/{id}/turns/{turnId}/events` | 当前会话的登录 Cookie | SSE，事件名 `turn`，返回本轮进度及最终结果 |

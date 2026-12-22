@@ -70,6 +70,46 @@ class ChatTest {
     }
 
     @Test
+    void deletesOnlyOwnedChatAndItsTurnsWithCurrentTurnCount() throws Exception {
+        csrf = TestLogin.login(client, port);
+        var profile = api("agents", Map.of("name","删除测试助手","enabled",true,"systemPrompt","简要回答"),201);
+        var request = Map.of("agentId", profile.get("id").asString(), "input", "相同标题");
+        var first = api("chats", request, 202);
+        var id = first.at("/chat/id").asString();
+        var path = "chats/" + id;
+        finished(path, first);
+        finished(path, api(path + "/turns", Map.of("expectedTurn", 1, "input", "下一轮"), 202));
+        var other = api("chats", request, 202);
+        var otherPath = "chats/" + other.at("/chat/id").asString();
+        var detail = finished(otherPath, other);
+
+        var delete = Map.of("expectedTurn", 2);
+        csrf = null;
+        api(path + "/delete", delete, 403);
+        csrf = TestLogin.token(client, port);
+        api(path + "/delete", Map.of("expectedTurn", 1), 409);
+        assertEquals(2, api(path, null, 200).get("messages").size());
+        assertTrue(api(path + "/delete", delete, 200).get("deleted").asBoolean());
+        api(path, null, 404);
+        api(path + "/turns/" + first.at("/message/id").asString(), null, 404);
+        api(path + "/delete", delete, 404);
+        assertFalse(api("chats", null, 200).toString().contains(id));
+        assertEquals(detail, finished(otherPath, other));
+        try (var c = database.getConnection();
+             var q = c.prepareStatement("select count(*) from ag_chat_turn where chat_id=?");
+             var changeOwner = c.prepareStatement("update ag_chat set owner_name='another' where id=?")) {
+            q.setObject(1, java.util.UUID.fromString(id));
+            try (var rows = q.executeQuery()) {
+                assertTrue(rows.next());
+                assertEquals(0, rows.getInt(1));
+            }
+            changeOwner.setObject(1, java.util.UUID.fromString(other.at("/chat/id").asString()));
+            assertEquals(1, changeOwner.executeUpdate());
+            api(otherPath + "/delete", Map.of("expectedTurn", 1), 404);
+        }
+    }
+
+    @Test
     void protectsHistoryAndRequiresCsrfForWrites() throws Exception {
         api("chats", null, 401);
         api("workflows", null, 401);
@@ -153,6 +193,11 @@ class ChatTest {
         assertEquals("1",finished(path,first).at("/steps/1/changes/0/after").asString());
         var other=api("chats",request,202);
         assertEquals("已处理 1",finished("chats/"+other.at("/chat/id").asString(),other).at("/message/answer").asString());
+        var waitingPath = "chats/" + other.at("/chat/id").asString();
+        api(waitingPath + "/delete", Map.of("expectedTurn", 1), 200);
+        api(waitingPath + "/turns/" + other.at("/message/id").asString() + "/resume",
+                Map.of("nodeId", "ask", "reply", "2"), 404);
+        assertEquals(3, api(path, null, 200).get("messages").size());
         assertEquals("已处理 1",api("runs",Map.of("workflow",flow,"input","试运行"),200).get("output").asString());
     }
 

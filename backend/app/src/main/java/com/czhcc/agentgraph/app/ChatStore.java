@@ -73,6 +73,20 @@ class ChatStore {
         return new History(new Summary(chat), messages, last > 30);
     }
 
+    public void delete(String owner, UUID id, int expectedTurn) {
+        var chat = owned(owner, id, true);
+        if (chat.turnCount != expectedTurn) {
+            throw new WorkflowCatalog.Problem(CONFLICT, "对话已有新消息，请查看后再删除");
+        }
+        var last = lastTurn(chat);
+        // Waiting turns are persisted checkpoints with no worker to interrupt.
+        if (last.waitingNode == null && last.status.equals("RUNNING") && !stalled(last)) {
+            throw new WorkflowCatalog.Problem(CONFLICT, "对话正在执行，请在本轮结束后删除");
+        }
+        em.createQuery("delete from ChatTurn where chatId=:id").setParameter("id", id).executeUpdate();
+        em.remove(chat);
+    }
+
     public Detail detail(String owner, UUID id, UUID turnId) {
         var chat = owned(owner, id, false);
         var turn = em.find(ChatTurn.class, turnId);
@@ -179,10 +193,14 @@ class ChatStore {
         return chat;
     }
 
+    private ChatTurn lastTurn(Chat chat) {
+        return em.createQuery("from ChatTurn where chatId=:id and turnNumber=:n", ChatTurn.class)
+                .setParameter("id", chat.id).setParameter("n", chat.turnCount).getSingleResult();
+    }
+
     // The model has a 45s deadline per node. An interrupted process cannot leave a chat locked forever.
     private boolean expireStalled(Chat chat) {
-        var last = em.createQuery("from ChatTurn where chatId=:id and turnNumber=:n", ChatTurn.class)
-                .setParameter("id", chat.id).setParameter("n", chat.turnCount).getSingleResult();
+        var last = lastTurn(chat);
         expire(last);
         return last.status.equals("RUNNING");
     }

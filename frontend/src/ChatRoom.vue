@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowUp, Bot, ChevronLeft, ChevronRight, CircleCheck, CircleX, Clock3, FileClock,
-  ListTree, LoaderCircle, MessagesSquare, PanelLeft, Plus, Workflow as Graph, X } from '@lucide/vue'
+  ListTree, LoaderCircle, MessagesSquare, PanelLeft, Plus, Trash2, Workflow as Graph, X } from '@lucide/vue'
 import * as api from './api'
 import MarkdownText from './MarkdownText.vue'
 import CallTimeline from './CallTimeline.vue'
@@ -39,6 +39,7 @@ const scroller = ref<HTMLElement>()
 const composer = ref<HTMLTextAreaElement>()
 const pending = ref(false)
 const error = ref('')
+const deleteError = ref('')
 const mode = ref('')
 const target = computed(() => chat.value?.kind==='WORKFLOW' ? [chat.value.workflowId,chat.value.revision] as const :
   current.value ? [current.value.id,current.value.revision] as const : null)
@@ -108,6 +109,7 @@ async function task(fn:()=>Promise<void>) {
   if (pending.value) return
   pending.value = true
   error.value = ''
+  deleteError.value = ''
   try { await fn() }
   catch (e) { error.value = (e as Error).message }
   finally {
@@ -115,11 +117,25 @@ async function task(fn:()=>Promise<void>) {
     if (fn === send) nextTick(() => composer.value?.focus())
   }
 }
-async function loadList(index:number) {
+async function loadList(index:number):Promise<void> {
   const data = await api.chats(index)
+  if (index > 0 && !data.items.length) return loadList(index-1)
   list.value = data.items
   page.value = index
   more.value = data.hasNext
+}
+function removeChat(item:api.Chat) {
+  if (!window.confirm('确定删除对话「'+item.title+'」吗？\n全部 '+item.turnCount+' 轮消息、调试记录和会话变量都将永久删除，无法恢复。')) return
+  task(async () => {
+    try {
+      await api.deleteChat(item)
+      list.value = list.value.filter(row => row.id !== item.id)
+      if (chat.value?.id === item.id) fresh()
+    } catch (e) {
+      deleteError.value = (e as Error).message
+    }
+    await loadList(page.value)
+  })
 }
 async function bottom() {
   await nextTick()
@@ -313,14 +329,20 @@ onMounted(() => task(async () => {
       </div>
       <button class="primary" @click="fresh" :disabled="pending"><Plus/>新对话</button>
       <h3><FileClock/>历史对话</h3>
+      <p v-if="deleteError" class="error" role="alert">{{deleteError}}</p>
       <div class="entries">
-        <button v-for="item in list" :key="item.id" :class="{active:item.id===chat?.id}"
-          :disabled="pending" @click="task(()=>open(item.id))">
-          <b>{{item.title}}</b>
-          <small v-if="item.kind==='AGENT'" class="source agent"><Bot/>智能体 · {{item.agentName}}</small>
-          <small v-else class="source"><Graph/>工作流 · {{item.workflowName}} · V{{item.revision}}</small>
-          <small>{{date(item.updatedAt)}} · {{item.turnCount}} 轮</small>
-        </button>
+        <div v-for="item in list" :key="item.id" class="entry">
+          <button class="entry-open" :class="{active:item.id===chat?.id}"
+            :disabled="pending" @click="task(()=>open(item.id))">
+            <b>{{item.title}}</b>
+            <small v-if="item.kind==='AGENT'" class="source agent"><Bot/>智能体 · {{item.agentName}}</small>
+            <small v-else class="source"><Graph/>工作流 · {{item.workflowName}} · V{{item.revision}}</small>
+            <small>{{date(item.updatedAt)}} · {{item.turnCount}} 轮</small>
+          </button>
+          <button class="delete-chat" :aria-label="'删除对话：'+item.title"
+            :title="item.id===chat?.id && running ? '执行结束后可删除' : '删除对话'"
+            :disabled="pending || (item.id===chat?.id && running)" @click="removeChat(item)"><Trash2/></button>
+        </div>
         <p v-if="!pending&&!list.length">发送第一条消息后，对话将自动保存在这里。</p>
       </div>
       <div class="pages" v-if="page||more">
@@ -476,7 +498,11 @@ onMounted(() => task(async () => {
 .brand { height:68px; flex:none; font-size:18px; font-weight:700; padding-left:5px }
 .sessions h3 { margin:26px 8px 10px; color:var(--muted); font-weight:500 }
 .entries { flex:1; overflow:auto }
-.entries button { display:block; text-align:left; width:100%; padding:12px; margin-bottom:3px; white-space:normal }
+.entry { position:relative; margin-bottom:3px }
+.entry-open { display:block; text-align:left; width:100%; padding:12px; white-space:normal }
+.entry-open b { padding-right:30px }
+.delete-chat { position:absolute; top:4px; right:4px; padding:9px; color:var(--muted) }
+.delete-chat:is(:hover,:focus-visible):not(:disabled) { color:#b54246; background:#fce7e7 }
 .entries b,.entries small,.flow-link b { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
 .entries small { margin-top:3px }
 .entries p { padding:10px; line-height:1.8 }
